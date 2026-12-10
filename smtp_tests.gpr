@@ -6,7 +6,7 @@ project SMTP_Tests is
    for Object_Dir use "obj/tests";
    for Exec_Dir use "bin";
    for Create_Missing_Dirs use "True";
-   for Main use ("test_smtp.adb");
+   for Main use ("test_smtp.adb", "test_mailtrap.adb");
 
    package Compiler is
       for Default_Switches ("Ada") use

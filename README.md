@@ -137,3 +137,21 @@ python3 tests/run_tests.py
 ```
 
 Die Test-Suite prüft Unit-Funktionen (`E_Mail`, `Parse`, `Image`, `Base64`, `Status`, `Reply_Code`, Header-Injection-Schutz) sowie echte lokale SMTP/TLS-Transaktionen gegen einen Python-SMTP-Server (Plain, STARTTLS mit TLS 1.3 und TLS 1.2, implizites TLS/SMTPS, `AUTH PLAIN`, `AUTH LOGIN`, `To`/`CC`/`BCC`, Dot-Stuffing, MIME-Anhänge, `Message_File`, `Source`, und Zertifikatsablehnung bei nicht vertrauenswürdiger CA).
+
+## Test mit Mailtrap (Sandbox)
+
+Für einen Live-Test gegen den [Mailtrap Email Testing Sandbox](https://mailtrap.io/) SMTP-Server steht `tests/test_mailtrap.adb` bereit (Zugangsdaten werden über Umgebungsvariablen oder `.env.mailtrap` geladen und nie eingecheckt):
+
+```sh
+# 1. Konfiguration anlegen und Mailtrap-Zugangsdaten aus dem Integration-Tab eintragen
+cp .env.mailtrap.example .env.mailtrap
+# MAILTRAP_USER und MAILTRAP_PASS in .env.mailtrap setzen
+
+# 2. Optional: TLS-/STARTTLS-Handshake und Zertifikatsprüfung ohne Zugangsdaten testen
+./tests/run_mailtrap_test.sh --tls-check
+
+# 3. Vollständigen Mailtrap-Test ausführen (sendet 2 Test-E-Mails: Plain+CC/BCC+Dot-Stuffing & MIME-Anhang)
+./tests/run_mailtrap_test.sh
+```
+
+Standardmäßig nutzt der Mailtrap-Test `sandbox.smtp.mailtrap.io:2525` mit `STARTTLS`, `AUTH PLAIN` und der Zertifikatsprüfung über den System-CA-Store (`MAILTRAP_AUTH=login`, `MAILTRAP_PORT=587` oder `MAILTRAP_SECURITY=tls` sind ebenfalls konfigurierbar).

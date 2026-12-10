@@ -2,7 +2,7 @@ GPRBUILD ?= gprbuild
 GPRCLEAN ?= gprclean
 PYTHON   ?= python3
 
-.PHONY: all lib examples test clean
+.PHONY: all lib examples test test-mailtrap test-mailtrap-tls clean
 
 all: lib examples
 
@@ -15,6 +15,14 @@ examples: lib
 test: lib
 	$(GPRBUILD) -p -j0 -P smtp_tests.gpr
 	$(PYTHON) tests/run_tests.py
+
+test-mailtrap: lib
+	$(GPRBUILD) -p -j0 -P smtp_tests.gpr
+	./tests/run_mailtrap_test.sh
+
+test-mailtrap-tls: lib
+	$(GPRBUILD) -p -j0 -P smtp_tests.gpr
+	./tests/run_mailtrap_test.sh --tls-check
 
 clean:
 	-$(GPRCLEAN) -r -P smtp_examples.gpr

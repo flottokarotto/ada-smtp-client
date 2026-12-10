@@ -19,3 +19,6 @@ b__*
 # Python cache
 __pycache__/
 *.pyc
+
+# Local Mailtrap credentials
+.env.mailtrap
