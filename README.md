@@ -125,9 +125,13 @@ begin
   --pass "secret-password" \
   --from "Sender Name <user@example.com>" \
   --to "recipient@example.org" \
-  --subject "Test" \
-  --body "Hello World!"
+  --subject "Test with Attachments" \
+  --body "Hello World!" \
+  --attach report.pdf \
+  --attach notes.txt
 ```
+
+(`--attach`, `--to`, `--cc`, and `--bcc` can each be passed multiple times.)
 
 ## Running the Local Test Suite
 
