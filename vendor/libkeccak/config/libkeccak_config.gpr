@@ -1,0 +1,3 @@
+abstract project Libkeccak_Config is
+   Crate_Version := "3.0.0";
+end Libkeccak_Config;

@@ -1,0 +1,3 @@
+abstract project Sparkmlkem_Config is
+   Crate_Version := "0.0.1";
+end Sparkmlkem_Config;

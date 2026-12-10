@@ -1,0 +1,10 @@
+Vendored pure-Ada/SPARK dependencies (zero Alire, zero C):
+
+- sparktls:       https://github.com/docandrew/SPARKTLS.git @ d95253d38147f0c72b359d47886e21be454d1430 (BSD-3-Clause)
+- sparknacl:      https://github.com/rod-chapman/SPARKNaCl.git @ 8e3cc2e6a67826cbfb1e36559238e03cb024a706 (tag alire-4.0.1, BSD-3-Clause)
+- sparkx509:      https://github.com/docandrew/sparkx509.git @ 05aafe71040c003da74ca07b794c22401e8af292 (BSD-3-Clause)
+- sparktlscrypto: https://github.com/docandrew/sparktlscrypto.git @ 21dc0ba18801e2507fa37fbcf3149fedc81d617a (BSD-3-Clause)
+- sparkmlkem:     https://github.com/docandrew/sparkmlkem.git @ d9a8f03f16ac24921fbb22d975d7ba891c39aac0 (Apache-2.0)
+- sparkmldsa:     https://github.com/docandrew/sparkmldsa.git @ 90b56b6ff5ab5b953e2fcf501417040e0fd67e25 (BSD-3-Clause)
+- sparkentropy:   https://github.com/docandrew/sparkentropy.git @ d92938ebf6cde3074dacc89a1da50a208f57af20 (BSD-3-Clause)
+- libkeccak:      https://github.com/damaki/libkeccak.git @ f33be1c8120196d90f600b14d669b11d16149bf9 (tag v3.0.0, BSD-2-Clause/ISC)

@@ -1,0 +1,5 @@
+with "../../sparknacl/sparknacl.gpr";
+
+abstract project Sparktlscrypto_Config is
+   Crate_Version := "0.0.1";
+end Sparktlscrypto_Config;

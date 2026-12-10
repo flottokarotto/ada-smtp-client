@@ -1,0 +1,21 @@
+# Build outputs
+bin/
+obj/
+lib/
+vendor/*/obj/
+vendor/*/lib/
+
+# Ada / GCC / GPRbuild artifacts
+*.o
+*.ali
+*.a
+*.so
+*.so.*
+*.lexch
+*.bexch
+*.su
+b__*
+
+# Python cache
+__pycache__/
+*.pyc

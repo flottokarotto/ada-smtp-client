@@ -1,0 +1,5 @@
+with "../../libkeccak/libkeccak.gpr";
+
+abstract project Sparkentropy_Config is
+   Crate_Version := "0.0.1";
+end Sparkentropy_Config;
