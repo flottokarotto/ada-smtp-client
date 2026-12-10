@@ -10,9 +10,33 @@ project SPARKTLSCrypto is
    type Asm_Kind is ("disabled", "enabled", "assume_bmi2_adx");
    Asm_Mode : Asm_Kind := External ("SPARKTLSCRYPTO_ASM", "disabled");
 
+   --  128-bit arithmetic: native Interfaces.Unsigned_128 (64-bit targets)
+   --  or pure-Ada 2x64-bit U128 emulation (32-bit targets like armhf where
+   --  GNAT defines Unsigned_128 as 64-bit).
+   type U128_Kind is ("native", "emulated");
+   U128_Mode : U128_Kind := External ("SPARKTLSCRYPTO_U128", "native");
+
+   U128_Source_Dirs := ();
+   U128_Excluded    := ();
+   case U128_Mode is
+      when "emulated" =>
+         U128_Source_Dirs := ("src/portable_u128");
+         U128_Excluded    :=
+           ("sparktlscrypto-fiat_25519.adb",
+            "sparktlscrypto-fiat_p256.adb",
+            "sparktlscrypto-fiat_p384.adb",
+            "sparktlscrypto-fiat_p384_scalar.adb",
+            "sparktlscrypto-p256-ecdsa.adb",
+            "sparktlscrypto-p384-point.adb",
+            "sparktlscrypto-bignat64.adb");
+      when "native" =>
+         null;
+   end case;
+
    case Asm_Mode is
       when "disabled" =>
-         for Source_Dirs use ("src", "src/portable", "src/tiers/disabled");
+         for Source_Dirs use
+           ("src", "src/portable", "src/tiers/disabled") & U128_Source_Dirs;
          for Excluded_Source_Files use
            ("sparktlscrypto-cpu.adb",
             "sparktlscrypto-aes_ni.adb",
@@ -24,9 +48,10 @@ project SPARKTLSCrypto is
             "sparktlscrypto-p256_gather_avx2.adb",
             "sparktlscrypto-poly1305_avx512.adb",
             "sparktlscrypto-poly1305_avx512_ifma.adb",
-            "sparktlscrypto-hashing-sha256.adb");
+            "sparktlscrypto-hashing-sha256.adb") & U128_Excluded;
       when others =>
-         for Source_Dirs use ("src", "src/tiers/" & Asm_Mode);
+         for Source_Dirs use ("src", "src/tiers/" & Asm_Mode) & U128_Source_Dirs;
+         for Excluded_Source_Files use U128_Excluded;
    end case;
 
    Asm_Dir_Suffix := "";
@@ -53,6 +78,18 @@ project SPARKTLSCrypto is
             for Body ("SPARKTLSCrypto.Poly1305_AVX512_IFMA") use "sparktlscrypto-poly1305_avx512_ifma__portable.adb";
             for Body ("SPARKTLSCrypto.Hashing.SHA256")       use "sparktlscrypto-hashing-sha256__portable.adb";
          when others =>
+            null;
+      end case;
+      case U128_Mode is
+         when "emulated" =>
+            for Body ("SPARKTLSCrypto.Fiat_25519")      use "sparktlscrypto-fiat_25519__u128.adb";
+            for Body ("SPARKTLSCrypto.Fiat_P256")       use "sparktlscrypto-fiat_p256__u128.adb";
+            for Body ("SPARKTLSCrypto.Fiat_P384")       use "sparktlscrypto-fiat_p384__u128.adb";
+            for Body ("SPARKTLSCrypto.Fiat_P384_Scalar") use "sparktlscrypto-fiat_p384_scalar__u128.adb";
+            for Body ("SPARKTLSCrypto.P256.ECDSA")      use "sparktlscrypto-p256-ecdsa__u128.adb";
+            for Body ("SPARKTLSCrypto.P384.Point")      use "sparktlscrypto-p384-point__u128.adb";
+            for Body ("SPARKTLSCrypto.BigNat64")        use "sparktlscrypto-bignat64__u128.adb";
+         when "native" =>
             null;
       end case;
    end Naming;

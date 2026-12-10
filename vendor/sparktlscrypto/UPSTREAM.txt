@@ -3,4 +3,4 @@ Repository:    https://github.com/docandrew/sparktlscrypto.git
 Version:       0.0.1
 Commit:        21dc0ba18801e2507fa37fbcf3149fedc81d617a
 License:       BSD-3-Clause
-Local-Changes: Added static config/sparktlscrypto_config.gpr; added pure-Ada `src/portable/*__portable.adb` + `package Naming` & `Excluded_Source_Files` with `SPARKTLSCRYPTO_ASM=disabled` as default (no upstream files moved/edited, zero x86 ASM/flags in default portable build).
+Local-Changes: Added static config/sparktlscrypto_config.gpr; added pure-Ada `src/portable/*__portable.adb` + `package Naming` & `Excluded_Source_Files` with `SPARKTLSCRYPTO_ASM=disabled` as default; added pure-Ada 2x64-bit `src/portable_u128/` (`SPARKTLSCRYPTO_U128=emulated`) for 32-bit targets where GNAT's `Interfaces.Unsigned_128` is 64-bit (no upstream files in `src/` moved/edited).
