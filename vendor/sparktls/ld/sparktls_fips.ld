@@ -26,6 +26,7 @@ SECTIONS
     *libsparkmldsa.a:*(.text .text.*)
     *libSparknacl.a:*(.text .text.*)
     *libkeccak.a:*(.text .text.*)
+    *libsparkentropy.a:*(.text .text.*)
     *sparkentropy*.o(.text .text.*)
     __fips_text_end = .;
   }
@@ -44,6 +45,7 @@ SECTIONS
     *libsparkmldsa.a:*(.rodata .rodata.*)
     *libSparknacl.a:*(.rodata .rodata.*)
     *libkeccak.a:*(.rodata .rodata.*)
+    *libsparkentropy.a:*(.rodata .rodata.*)
     *sparkentropy*.o(.rodata .rodata.*)
     __fips_rodata_end = .;
   }
