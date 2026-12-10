@@ -36,7 +36,57 @@ procedure Test_SMTP is
       Assert (SMTP.Image (A2, SMTP.Full) = "Bob <bob@example.org>", "A2 Parse");
       Assert (SMTP.Image (A3, SMTP.Full) = "Carol <carol@example.net>", "A3 Parse");
       Assert (SMTP.Image (A4, SMTP.Full) = "dave@example.io", "A4 Parse");
-      Assert (SMTP.Image (A5, SMTP.Full) = "Quoted, Name <q@example.com>", "A5 Parse");
+      Assert (SMTP.Image (A5, SMTP.Name) = "Quoted, Name", "A5 Name");
+      Assert (SMTP.Image (A5, SMTP.Full) = """Quoted, Name"" <q@example.com>", "A5 Full quoted");
+
+      --  Display name quoting/escaping and round-trip Parse
+      declare
+         Special : constant SMTP.E_Mail_Data :=
+           SMTP.E_Mail ("Evil <a@b.com>, ""x""", "user@example.com");
+         Rendered : constant String := SMTP.Image (Special, SMTP.Full);
+         Parsed   : constant SMTP.E_Mail_Data := SMTP.Parse (Rendered);
+      begin
+         Assert
+           (Rendered = """Evil <a@b.com>, \""x\"""" <user@example.com>",
+            "Display name quoting/escaping: " & Rendered);
+         Assert
+           (SMTP.Image (Parsed, SMTP.Name) = "Evil <a@b.com>, ""x"""
+            and then SMTP.Image (Parsed, SMTP.Address) = "user@example.com",
+            "Quoted display name round-trip");
+      end;
+
+      --  Address injection rejection
+      declare
+         Bad_Addrs : constant array (Positive range <>) of String (1 .. 20) :=
+           ["a@b.com> SIZE=999   ",
+            "a b@example.com     ",
+            "<a@b.com> trailing  ",
+            "a" & ASCII.ESC & "@example.com      "];
+      begin
+         for Raw of Bad_Addrs loop
+            declare
+               End_Pos : Natural := Raw'Last;
+               Raised  : Boolean := False;
+            begin
+               while End_Pos >= Raw'First and then Raw (End_Pos) = ' ' loop
+                  End_Pos := End_Pos - 1;
+               end loop;
+               begin
+                  declare
+                     Ignored : constant SMTP.E_Mail_Data :=
+                       SMTP.Parse (Raw (Raw'First .. End_Pos));
+                     pragma Unreferenced (Ignored);
+                  begin
+                     null;
+                  end;
+               exception
+                  when Constraint_Error =>
+                     Raised := True;
+               end;
+               Assert (Raised, "Malformed address rejected: " & Raw (Raw'First .. End_Pos));
+            end;
+         end loop;
+      end;
 
       Assert (SMTP.Image (SMTP.Service_Ready) = "220", "Reply_Code Image");
       Assert (SMTP.Message (SMTP.Requested_Action_Ok) = "250 Requested mail action okay, completed", "Reply_Code Message");
@@ -94,11 +144,13 @@ procedure Test_SMTP is
          Assert (SMTP.Authentication.Login.Image (L) = "dXNlcg==", "Login Image");
       end;
 
-      --  Header injection rejection (CR/LF in Subject)
+      --  Header injection rejection (CR/LF and control characters in Subject)
       declare
          Srv      : constant SMTP.Receiver :=
            SMTP.Client.Initialize ("127.0.0.1", Port => 2525, Security => SMTP.No);
          Injected : Boolean := False;
+         Ctrl_Esc : Boolean := False;
+         Ctrl_Del : Boolean := False;
       begin
          begin
             SMTP.Client.Send
@@ -113,6 +165,67 @@ procedure Test_SMTP is
                Injected := True;
          end;
          Assert (Injected, "CR/LF in Subject rejected");
+
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => A1,
+               To      => A2,
+               Subject => "Bad" & ASCII.ESC & "Subject",
+               Message => "hi",
+               Status  => S);
+         exception
+            when Constraint_Error =>
+               Ctrl_Esc := True;
+         end;
+         Assert (Ctrl_Esc, "ESC in Subject rejected");
+
+         begin
+            declare
+               Bad_Att : constant SMTP.Client.Attachment :=
+                 SMTP.Client.Base64_Data ("bad" & ASCII.DEL & ".txt", "SGVsbG8=");
+               pragma Unreferenced (Bad_Att);
+            begin
+               null;
+            end;
+         exception
+            when Constraint_Error =>
+               Ctrl_Del := True;
+         end;
+         Assert (Ctrl_Del, "DEL in Attachment name rejected");
+      end;
+
+      --  Base64_Data payload validation
+      declare
+         Bad_B64 : constant array (Positive range <>) of Natural := [1, 2, 3, 4];
+         pragma Unreferenced (Bad_B64);
+
+         procedure Expect_Bad_B64 (Content : String) is
+            Raised : Boolean := False;
+         begin
+            begin
+               declare
+                  Att : constant SMTP.Client.Attachment :=
+                    SMTP.Client.Base64_Data ("ok.bin", Content);
+                  pragma Unreferenced (Att);
+               begin
+                  null;
+               end;
+            exception
+               when Constraint_Error =>
+                  Raised := True;
+            end;
+            Assert (Raised, "Invalid Base64 rejected: " & Content);
+         end Expect_Bad_B64;
+
+         Valid_Att : constant SMTP.Client.Attachment :=
+           SMTP.Client.Base64_Data ("ok.bin", "SGVs" & ASCII.LF & " bG8=");
+         pragma Unreferenced (Valid_Att);
+      begin
+         Expect_Bad_B64 ("not!base64");
+         Expect_Bad_B64 ("--boundary");
+         Expect_Bad_B64 ("ABC");
+         Expect_Bad_B64 ("A=AA");
       end;
 
       --  Missing file attachment raises Constraint_Error before network connect

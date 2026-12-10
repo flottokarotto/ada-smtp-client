@@ -13,41 +13,40 @@ with SMTP.Transport;
 
 package body SMTP.Client is
 
-   Boundary_Counter : Natural := 0;
-
-   protected Counter_Guard is
-      procedure Next_ID (Value : out Natural);
-   end Counter_Guard;
-
-   protected body Counter_Guard is
-      procedure Next_ID (Value : out Natural) is
-      begin
-         Boundary_Counter := Boundary_Counter + 1;
-         Value := Boundary_Counter;
-      end Next_ID;
-   end Counter_Guard;
-
    ---------------------------------------------------------------------------
    --  Validation & Formatting Helpers
    ---------------------------------------------------------------------------
 
-   function Has_Control_Line_Break (S : String) return Boolean is
+   function Has_Control_Char (S : String) return Boolean is
    begin
       for C of S loop
-         if C = ASCII.CR or else C = ASCII.LF or else C = ASCII.NUL then
+         if C < ' ' or else C = ASCII.DEL then
             return True;
          end if;
       end loop;
       return False;
-   end Has_Control_Line_Break;
+   end Has_Control_Char;
 
    procedure Validate_Header_Value (Label, Value : String) is
    begin
-      if Has_Control_Line_Break (Value) then
+      if Has_Control_Char (Value) then
          raise Constraint_Error
-           with Label & " contains forbidden CR, LF, or NUL character";
+           with Label & " contains forbidden control character";
       end if;
    end Validate_Header_Value;
+
+   procedure Validate_Domain (Domain : String) is
+   begin
+      if Domain'Length = 0 then
+         raise Constraint_Error with "Client domain cannot be empty";
+      end if;
+      for C of Domain loop
+         if C <= ' ' or else C = ASCII.DEL or else C in '<' | '>' then
+            raise Constraint_Error
+              with "Client domain contains forbidden character";
+         end if;
+      end loop;
+   end Validate_Domain;
 
    procedure Validate_Address (Addr : E_Mail_Data) is
       Email : constant String := Image (Addr, Address);
@@ -56,7 +55,14 @@ package body SMTP.Client is
       if Email'Length = 0 then
          raise Constraint_Error with "E-mail address cannot be empty";
       end if;
-      Validate_Header_Value ("E-mail address", Email);
+      for C of Email loop
+         if C <= ' ' or else C = ASCII.DEL
+           or else C in '<' | '>' | '(' | ')' | ',' | ';' | '"' | '\'
+         then
+            raise Constraint_Error
+              with "E-mail address contains forbidden character";
+         end if;
+      end loop;
       Validate_Header_Value ("E-mail display name", Name);
    end Validate_Address;
 
@@ -129,20 +135,7 @@ package body SMTP.Client is
    end Format_RFC5322_Date;
 
    function Make_Unique_Token return String is
-      ID : Natural;
-      T  : constant Ada.Calendar.Time := Ada.Calendar.Clock;
-      S  : constant Natural := Natural (Ada.Calendar.Seconds (T));
-   begin
-      Counter_Guard.Next_ID (ID);
-      declare
-         ID_Img : constant String := Natural'Image (ID);
-         S_Img  : constant String := Natural'Image (S);
-      begin
-         return
-           S_Img (S_Img'First + 1 .. S_Img'Last) & "." &
-           ID_Img (ID_Img'First + 1 .. ID_Img'Last);
-      end;
-   end Make_Unique_Token;
+     (Transport.Random_Hex (16));
 
    function Read_File_Bytes
      (Path : String) return Ada.Streams.Stream_Element_Array
@@ -210,22 +203,49 @@ package body SMTP.Client is
       return To_String (Buf);
    end Escape_Quotes;
 
-   function Normalize_Base64_Lines (B64 : String) return String is
-      Buf : Unbounded_String;
-      Col : Natural := 0;
+   function Validate_And_Normalize_Base64 (B64 : String) return String is
+      Buf         : Unbounded_String;
+      Col         : Natural := 0;
+      Total_Chars : Natural := 0;
+      Pad_Count   : Natural := 0;
    begin
       for C of B64 loop
-         if C /= ASCII.CR and then C /= ASCII.LF then
+         if C in ASCII.CR | ASCII.LF | ' ' | ASCII.HT then
+            null;
+         elsif C in 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' then
+            if Pad_Count > 0 then
+               raise Constraint_Error with "Invalid Base64 data: character after padding";
+            end if;
+            Total_Chars := Total_Chars + 1;
             if Col = 76 then
                Append (Buf, ASCII.CR & ASCII.LF);
                Col := 0;
             end if;
             Append (Buf, C);
             Col := Col + 1;
+         elsif C = '=' then
+            if Pad_Count >= 2 then
+               raise Constraint_Error with "Invalid Base64 data: too many padding bytes";
+            end if;
+            Pad_Count := Pad_Count + 1;
+            Total_Chars := Total_Chars + 1;
+            if Col = 76 then
+               Append (Buf, ASCII.CR & ASCII.LF);
+               Col := 0;
+            end if;
+            Append (Buf, C);
+            Col := Col + 1;
+         else
+            raise Constraint_Error with "Invalid Base64 data: illegal character";
          end if;
       end loop;
+
+      if Total_Chars mod 4 /= 0 then
+         raise Constraint_Error with "Invalid Base64 data: length not a multiple of 4";
+      end if;
+
       return To_String (Buf);
-   end Normalize_Base64_Lines;
+   end Validate_And_Normalize_Base64;
 
    function Has_Capability (EHLO_Text, Cap : String) return Boolean is
       Upper_Text : constant String := Ada.Characters.Handling.To_Upper (EHLO_Text);
@@ -395,7 +415,7 @@ package body SMTP.Client is
    begin
       Clear (Status);
 
-      Validate_Header_Value ("Client domain", Domain);
+      Validate_Domain (Domain);
       Validate_Address (From);
       for R of To loop
          Validate_Address (R);
@@ -575,7 +595,7 @@ package body SMTP.Client is
       Hdr    : Unbounded_String;
    begin
       Validate_Header_Value ("Subject", Subject);
-      Validate_Header_Value ("Client domain", Domain);
+      Validate_Domain (Domain);
 
       Append (Hdr, "Date: " & Format_RFC5322_Date & ASCII.CR & ASCII.LF);
       Append (Hdr, "From: " & Image (From, Full) & ASCII.CR & ASCII.LF);
@@ -650,11 +670,16 @@ package body SMTP.Client is
                           To_Unbounded_String (Base64.Encode_MIME (Bytes));
                      end;
                   when Base64_Mode =>
-                     Parts (I).Filename := To_Unbounded_String (Base_Filename (Raw_Name));
-                     Parts (I).B64_Data :=
-                       To_Unbounded_String
-                         (Normalize_Base64_Lines
-                            (To_String (Attachments (I).Data)));
+                     declare
+                        Disp_Name : constant String := Base_Filename (Raw_Name);
+                     begin
+                        Validate_Header_Value ("Attachment filename", Disp_Name);
+                        Parts (I).Filename := To_Unbounded_String (Disp_Name);
+                        Parts (I).B64_Data :=
+                          To_Unbounded_String
+                            (Validate_And_Normalize_Base64
+                               (To_String (Attachments (I).Data)));
+                     end;
                end case;
             end;
          end loop;
@@ -722,14 +747,16 @@ package body SMTP.Client is
    -----------------
 
    function Base64_Data (Name, Content : String) return Attachment is
+      Normalized : constant String := Validate_And_Normalize_Base64 (Content);
    begin
       if Name'Length = 0 then
          raise Constraint_Error with "Attachment name cannot be empty";
       end if;
+      Validate_Header_Value ("Attachment name", Name);
       return
         (Kind => Base64_Mode,
          Name => To_Unbounded_String (Name),
-         Data => To_Unbounded_String (Content));
+         Data => To_Unbounded_String (Normalized));
    end Base64_Data;
 
    ----------

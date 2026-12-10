@@ -8,6 +8,93 @@ package body SMTP is
    function Trim (S : String) return String is
      (Ada.Strings.Fixed.Trim (S, Ada.Strings.Both));
 
+   function Has_Forbidden_Control (S : String) return Boolean is
+   begin
+      for C of S loop
+         if C < ' ' or else C = ASCII.DEL then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Forbidden_Control;
+
+   function Is_Valid_Address (S : String) return Boolean is
+      At_Count : Natural := 0;
+      At_Pos   : Natural := 0;
+   begin
+      if S'Length = 0 then
+         return False;
+      end if;
+      for I in S'Range loop
+         declare
+            C : constant Character := S (I);
+         begin
+            if C <= ' ' or else C = ASCII.DEL
+              or else C in '<' | '>' | '(' | ')' | ',' | ';' | '"' | '\'
+            then
+               return False;
+            end if;
+            if C = '@' then
+               At_Count := At_Count + 1;
+               At_Pos   := I;
+            end if;
+         end;
+      end loop;
+      return At_Count = 1 and then At_Pos > S'First and then At_Pos < S'Last;
+   end Is_Valid_Address;
+
+   function Needs_Quoting (Name : String) return Boolean is
+   begin
+      for C of Name loop
+         if C in '"' | '\' | ',' | ';' | ':' | '<' | '>' | '(' | ')'
+               | '[' | ']' | '@' | '.'
+         then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Needs_Quoting;
+
+   function Quote_Display_Name (Name : String) return String is
+      Buf : Unbounded_String;
+   begin
+      Append (Buf, '"');
+      for C of Name loop
+         if C = '"' or else C = '\' then
+            Append (Buf, '\');
+         end if;
+         Append (Buf, C);
+      end loop;
+      Append (Buf, '"');
+      return To_String (Buf);
+   end Quote_Display_Name;
+
+   function Unquote_Display_Name (Raw_Name : String) return String is
+   begin
+      if Raw_Name'Length >= 2
+        and then Raw_Name (Raw_Name'First) = '"'
+        and then Raw_Name (Raw_Name'Last) = '"'
+      then
+         declare
+            Inner : constant String :=
+              Raw_Name (Raw_Name'First + 1 .. Raw_Name'Last - 1);
+            Buf   : Unbounded_String;
+            I     : Natural := Inner'First;
+         begin
+            while I <= Inner'Last loop
+               if Inner (I) = '\' and then I < Inner'Last then
+                  I := I + 1;
+               end if;
+               Append (Buf, Inner (I));
+               I := I + 1;
+            end loop;
+            return Trim (To_String (Buf));
+         end;
+      else
+         return Raw_Name;
+      end if;
+   end Unquote_Display_Name;
+
    ----------------
    -- Initialize --
    ----------------
@@ -166,6 +253,8 @@ package body SMTP is
          when Full =>
             if N'Length = 0 then
                return A;
+            elsif Needs_Quoting (N) then
+               return Quote_Display_Name (N) & " <" & A & ">";
             else
                return N & " <" & A & ">";
             end if;
@@ -180,8 +269,11 @@ package body SMTP is
       Clean_Addr : constant String := Trim (Address);
       Clean_Name : constant String := Trim (Name);
    begin
-      if Clean_Addr'Length = 0 then
-         raise Constraint_Error with "E-mail address cannot be empty";
+      if not Is_Valid_Address (Clean_Addr) then
+         raise Constraint_Error with "Invalid e-mail address: " & Clean_Addr;
+      end if;
+      if Has_Forbidden_Control (Clean_Name) then
+         raise Constraint_Error with "E-mail display name contains forbidden control character";
       end if;
       return
         (Name    => To_Unbounded_String (Clean_Name),
@@ -193,49 +285,41 @@ package body SMTP is
    -----------
 
    function Parse (E_Mail : String) return E_Mail_Data is
-      S     : constant String := Trim (E_Mail);
-      LT    : Natural;
-      GT    : Natural;
-      LP    : Natural;
-      RP    : Natural;
-      At_Pos : Natural;
+      S  : constant String := Trim (E_Mail);
+      LT : Natural;
+      GT : Natural;
+      LP : Natural;
+      RP : Natural;
    begin
       if S'Length = 0 then
          raise Constraint_Error with "Empty e-mail address";
       end if;
+      if Has_Forbidden_Control (S) then
+         raise Constraint_Error with "E-mail contains forbidden control character";
+      end if;
 
-      LT := Ada.Strings.Fixed.Index (S, "<");
-      GT := Ada.Strings.Fixed.Index (S, ">");
+      LT := Ada.Strings.Fixed.Index (S, "<", Going => Ada.Strings.Backward);
+      GT := Ada.Strings.Fixed.Index (S, ">", Going => Ada.Strings.Backward);
 
       if LT > 0 or else GT > 0 then
-         if LT = 0 or else GT <= LT + 1 then
+         if LT = 0 or else GT /= S'Last or else GT <= LT + 1 then
             raise Constraint_Error with "Invalid angle-bracket e-mail: " & S;
          end if;
 
          declare
             Addr     : constant String := Trim (S (LT + 1 .. GT - 1));
             Raw_Name : constant String := Trim (S (S'First .. LT - 1));
-            Name     : constant String :=
-              (if Raw_Name'Length >= 2
-                 and then Raw_Name (Raw_Name'First) = '"'
-                 and then Raw_Name (Raw_Name'Last) = '"'
-               then Trim (Raw_Name (Raw_Name'First + 1 .. Raw_Name'Last - 1))
-               else Raw_Name);
+            Name     : constant String := Unquote_Display_Name (Raw_Name);
          begin
-            At_Pos := Ada.Strings.Fixed.Index (Addr, "@");
-            if At_Pos = 0 or else At_Pos = Addr'First or else At_Pos = Addr'Last then
-               raise Constraint_Error with "Invalid e-mail address: " & Addr;
-            end if;
-
             return SMTP.E_Mail (Name => Name, Address => Addr);
          end;
       end if;
 
       LP := Ada.Strings.Fixed.Index (S, "(");
-      RP := Ada.Strings.Fixed.Index (S, ")");
+      RP := Ada.Strings.Fixed.Index (S, ")", Going => Ada.Strings.Backward);
 
       if LP > 0 or else RP > 0 then
-         if LP = 0 or else RP <= LP then
+         if LP = 0 or else RP /= S'Last or else RP <= LP then
             raise Constraint_Error with "Invalid parenthesized e-mail: " & S;
          end if;
 
@@ -243,18 +327,8 @@ package body SMTP is
             Addr : constant String := Trim (S (S'First .. LP - 1));
             Name : constant String := Trim (S (LP + 1 .. RP - 1));
          begin
-            At_Pos := Ada.Strings.Fixed.Index (Addr, "@");
-            if At_Pos = 0 or else At_Pos = Addr'First or else At_Pos = Addr'Last then
-               raise Constraint_Error with "Invalid e-mail address: " & Addr;
-            end if;
-
             return SMTP.E_Mail (Name => Name, Address => Addr);
          end;
-      end if;
-
-      At_Pos := Ada.Strings.Fixed.Index (S, "@");
-      if At_Pos = 0 or else At_Pos = S'First or else At_Pos = S'Last then
-         raise Constraint_Error with "Invalid e-mail address: " & S;
       end if;
 
       return SMTP.E_Mail (Name => "", Address => S);

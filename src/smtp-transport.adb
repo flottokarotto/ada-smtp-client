@@ -9,6 +9,7 @@ with Ada.Unchecked_Deallocation;
 with SPARKNaCl;
 with SPARKTLS.Client;
 with SPARKTLS.Initialize;
+with SPARKTLS.RBG;
 with SPARKTLS.System_Roots;
 with X509;
 
@@ -970,5 +971,37 @@ package body SMTP.Transport is
    begin
       Close (Conn);
    end Finalize;
+
+   ----------------
+   -- Random_Hex --
+   ----------------
+
+   function Random_Hex (Byte_Count : Positive) return String is
+      Hex_Digits : constant array (SPARKNaCl.Byte range 0 .. 15) of Character :=
+        ['0', '1', '2', '3', '4', '5', '6', '7',
+         '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
+      Init_OK    : Boolean;
+      RBG_OK     : Boolean;
+      Buf        : SPARKNaCl.Byte_Seq (0 .. SPARKNaCl.N32 (Byte_Count) - 1);
+      Result     : String (1 .. 2 * Byte_Count);
+      Pos        : Natural := 1;
+   begin
+      Runtime_State.Ensure_TLS_Initialized (Init_OK);
+      if not Init_OK then
+         raise Server_Error with "SPARKTLS RNG initialization failed";
+      end if;
+
+      SPARKTLS.RBG.Random (Buf, RBG_OK);
+      if not RBG_OK then
+         raise Server_Error with "CSPRNG failure generating random token";
+      end if;
+
+      for B of Buf loop
+         Result (Pos)     := Hex_Digits (SPARKNaCl.Byte (Natural (B) / 16));
+         Result (Pos + 1) := Hex_Digits (SPARKNaCl.Byte (Natural (B) mod 16));
+         Pos := Pos + 2;
+      end loop;
+      return Result;
+   end Random_Hex;
 
 end SMTP.Transport;

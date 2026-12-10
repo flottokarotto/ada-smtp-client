@@ -51,6 +51,10 @@ package SMTP.Transport is
    procedure Close (Conn : in out Connection);
    --  Cleanly close TLS (send close_notify) and the underlying socket.
 
+   function Random_Hex (Byte_Count : Positive) return String;
+   --  Generate Byte_Count cryptographic random bytes via SPARKTLS.RBG and
+   --  return them as 2 * Byte_Count lowercase hexadecimal characters.
+
 private
 
    type Client_Session_Access is access SPARKTLS.Client_Session;
