@@ -846,7 +846,12 @@ package body SMTP.Transport is
       Reason    : out Ada.Strings.Unbounded.Unbounded_String;
       Full_Text : out Ada.Strings.Unbounded.Unbounded_String)
    is
-      First_Code : Natural := 0;
+      Max_Reply_Lines : constant := 256;
+      Max_Reply_Bytes : constant := 65_536;
+
+      First_Code  : Natural := 0;
+      Line_Count  : Natural := 0;
+      Total_Bytes : Natural := 0;
    begin
       if not Conn.Connected then
          raise Server_Error with "Cannot read from disconnected SMTP transport";
@@ -856,12 +861,22 @@ package body SMTP.Transport is
       Reason    := Null_Unbounded_String;
 
       loop
+         if Line_Count >= Max_Reply_Lines then
+            raise Server_Error with "SMTP reply exceeds maximum line count";
+         end if;
+         Line_Count := Line_Count + 1;
+
          declare
             Line : constant String := Read_Line (Conn);
             Val  : Natural;
             Sep  : Character;
             Text : Unbounded_String;
          begin
+            if Line'Length > Max_Reply_Bytes - Total_Bytes then
+               raise Server_Error with "SMTP reply exceeds maximum byte size";
+            end if;
+            Total_Bytes := Total_Bytes + Line'Length;
+
             if Line'Length < 3
               or else Line (Line'First) not in '0' .. '9'
               or else Line (Line'First + 1) not in '0' .. '9'
@@ -877,6 +892,8 @@ package body SMTP.Transport is
 
             if First_Code = 0 then
                First_Code := Val;
+            elsif Val /= First_Code then
+               raise Server_Error with "Inconsistent SMTP multiline reply code: " & Line;
             end if;
 
             if Line'Length = 3 then
