@@ -118,8 +118,7 @@ begin
 Set the SMTP password via `SMTP_PASS` (line breaks are stripped automatically; use `--pass-env <VAR>` for another variable name or `--pass` to override):
 
 ```sh
-export SMTP_PASS='secret-password'
-./bin/send_mail --host smtp.example.com --port 587 --security starttls --auth plain --user "user@example.com" --from "Sender Name <user@example.com>" --to "recipient@example.org" --subject "Test with Attachments" --body "Hello World!" --attach report.pdf --attach notes.txt
+SMTP_PASS='secret-password' ./bin/send_mail --host smtp.example.com --port 587 --security starttls --auth plain --user "user@example.com" --from "Sender Name <user@example.com>" --to "recipient@example.org" --subject "Test with Attachments" --body "Hello World!" --attach report.pdf --attach notes.txt
 ```
 
 (`--attach`, `--to`, `--cc`, and `--bcc` can each be passed multiple times.)
