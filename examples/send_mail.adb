@@ -1,6 +1,7 @@
 pragma Ada_2022;
 
 with Ada.Command_Line;
+with Ada.Environment_Variables;
 with Ada.Exceptions;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO;           use Ada.Text_IO;
@@ -22,7 +23,8 @@ procedure Send_Mail is
       Put_Line ("  --insecure                  Disable TLS certificate & hostname verification");
       Put_Line ("  --auth <mech>               plain | login (default: plain when --user set)");
       Put_Line ("  --user <username>           SMTP authentication username");
-      Put_Line ("  --pass <password>           SMTP authentication password");
+      Put_Line ("  --pass <password>           SMTP password (CR/LF stripped; overrides env)");
+      Put_Line ("  --pass-env <var>            Env var for password (default: SMTP_PASS; CR/LF stripped)");
       Put_Line ("  --from <addr>               Sender address (required)");
       Put_Line ("  --to <addr>                 Recipient address (repeatable, at least one)");
       Put_Line ("  --cc <addr>                 CC recipient address (repeatable)");
@@ -45,7 +47,22 @@ procedure Send_Mail is
    Auth_Mech : Unbounded_String := To_Unbounded_String ("plain");
    Username  : Unbounded_String;
    Password  : Unbounded_String;
+   Pass_Env  : Unbounded_String := To_Unbounded_String ("SMTP_PASS");
    Has_User  : Boolean := False;
+   Has_Pass  : Boolean := False;
+
+   function Strip_Line_Breaks (S : String) return String is
+      Result : String (1 .. S'Length);
+      Len    : Natural := 0;
+   begin
+      for C of S loop
+         if C /= ASCII.CR and then C /= ASCII.LF then
+            Len := Len + 1;
+            Result (Len) := C;
+         end if;
+      end loop;
+      return Result (1 .. Len);
+   end Strip_Line_Breaks;
    From_Str  : Unbounded_String;
    Subject   : Unbounded_String := To_Unbounded_String ("(no subject)");
    Body_Text : Unbounded_String;
@@ -116,7 +133,10 @@ begin
             Username := To_Unbounded_String (Next_Arg (Arg));
             Has_User := True;
          elsif Arg = "--pass" then
-            Password := To_Unbounded_String (Next_Arg (Arg));
+            Password := To_Unbounded_String (Strip_Line_Breaks (Next_Arg (Arg)));
+            Has_Pass := True;
+         elsif Arg = "--pass-env" then
+            Pass_Env := To_Unbounded_String (Next_Arg (Arg));
          elsif Arg = "--from" then
             From_Str := To_Unbounded_String (Next_Arg (Arg));
          elsif Arg = "--to" then
@@ -171,6 +191,27 @@ begin
       Put_Line (Standard_Error, "Error: --host, --from, and at least one recipient are required.");
       Ada.Command_Line.Set_Exit_Status (2);
       return;
+   end if;
+
+   if Has_User and then not Has_Pass then
+      declare
+         Env_Name : constant String := To_String (Pass_Env);
+      begin
+         if Env_Name'Length > 0 and then Ada.Environment_Variables.Exists (Env_Name) then
+            Password :=
+              To_Unbounded_String
+                (Strip_Line_Breaks (Ada.Environment_Variables.Value (Env_Name)));
+         end if;
+      end;
+
+      if Password = Null_Unbounded_String then
+         Put_Line
+           (Standard_Error,
+            "Error: password missing; set " & To_String (Pass_Env) &
+            " (or pass --pass-env <var> / --pass)");
+         Ada.Command_Line.Set_Exit_Status (2);
+         return;
+      end if;
    end if;
 
    declare
