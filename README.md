@@ -25,7 +25,7 @@ All vendored packages are taken unmodified from the upstream commits below (with
 | `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Static `config/sparktls_config.gpr`; portable optimize switches (`-O3 -gnatn -fno-tree-vrp`) |
 | `sparknacl` (TweetNaCl) | `4.0.1` (`alire-4.0.1`) | https://github.com/rod-chapman/SPARKNaCl.git | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | BSD-3-Clause | Static `config/sparknacl_config.gpr` |
 | `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `05aafe71040c003da74ca07b794c22401e8af292` | BSD-3-Clause | Static `config/sparkx509_config.gpr` |
-| `sparktlscrypto` | `0.0.1` | https://github.com/docandrew/sparktlscrypto.git | `21dc0ba18801e2507fa37fbcf3149fedc81d617a` | BSD-3-Clause | Pure-Ada default (`SPARKTLSCRYPTO_ASM=disabled`) via `src/portable/*__portable.adb` + `package Naming` |
+| `sparktlscrypto` | `0.0.1` | https://github.com/docandrew/sparktlscrypto.git | `21dc0ba18801e2507fa37fbcf3149fedc81d617a` | BSD-3-Clause | Pure-Ada default (`SPARKTLSCRYPTO_ASM=disabled`) via `src/portable/*__portable.adb`; pure-Ada 128-bit emulation for 32-bit targets (`SPARKTLSCRYPTO_U128=emulated`) via `src/portable_u128/` |
 | `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |
@@ -48,6 +48,26 @@ gprbuild -p -j0 -P smtp_examples.gpr
 (To cross-compile, pass `--target=...` to `gprbuild`, e.g. `--target=arm-linux-gnueabihf` or `--target=aarch64-linux-gnu`. Optional x86-64 inline-assembly acceleration in `SPARKTLSCrypto` can be enabled with `-XSPARKTLSCRYPTO_ASM=enabled`.)
 
 If `make` is installed, you can alternatively use `make`, `make lib`, `make examples`, `make test`, `make test-mailtrap`, `make test-mailtrap-tls`, and `make clean`.
+
+## Cross-Building & QEMU Testing (`aarch64` / 32-bit ARM `armhf`)
+
+Cross-builds and QEMU user-mode test runs are automated in `scripts/build_arch.sh` and `Makefile` (requires `gnat-16-aarch64-linux-gnu`, `gnat-16-arm-linux-gnueabihf`, and `qemu-user`):
+
+```sh
+# 64-bit ARM (aarch64)
+make build-aarch64
+make test-aarch64    # runs bin/aarch64/test_smtp & test_mailtrap --tls-check under qemu-aarch64
+
+# 32-bit ARM (armhf / Raspberry Pi OS 32-bit)
+make build-armhf
+make test-armhf      # runs bin/armhf/test_smtp & test_mailtrap --tls-check under qemu-arm
+```
+
+When building **natively on a 32-bit ARM system** (e.g., Raspberry Pi OS 32-bit / RPi 2+), pass `-XSPARKTLSCRYPTO_U128=emulated` so `SPARKTLSCrypto` uses pure-Ada 2×64-bit arithmetic instead of `Interfaces.Unsigned_128` (which is only 64 bits wide on 32-bit GNAT targets). On 64-bit `time_t` `armhf` toolchains (such as Ubuntu 24.04+/26.04 or Debian Trixie where `s-oscons.ads` sets `SIZEOF_tv_sec := 8`), also pass `-XSMTP_TIME64_WRAP=enabled` so GNAT runtime time calls resolve to glibc's 64-bit `__*64` symbols (`scripts/build_arch.sh armhf` detects this automatically):
+
+```sh
+gprbuild -p -j0 -XSPARKTLSCRYPTO_U128=emulated -XSMTP_TIME64_WRAP=enabled -P smtp_examples.gpr
+```
 
 ## Usage in Your Ada Project
 

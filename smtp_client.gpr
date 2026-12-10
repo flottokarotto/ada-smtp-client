@@ -2,8 +2,16 @@ with "vendor/sparktls/sparktls.gpr";
 
 library project SMTP_Client is
 
+   type Time64_Wrap_Kind is ("disabled", "enabled");
+   Time64_Wrap : Time64_Wrap_Kind := External ("SMTP_TIME64_WRAP", "disabled");
+
    for Library_Name use "smtp_client";
-   for Source_Dirs use ("src");
+   case Time64_Wrap is
+      when "enabled" =>
+         for Source_Dirs use ("src", "src/compat_time64");
+      when "disabled" =>
+         for Source_Dirs use ("src");
+   end case;
    for Object_Dir use "obj";
    for Library_Dir use "lib";
    for Library_Kind use "static";
@@ -21,5 +29,21 @@ library project SMTP_Client is
    package Binder is
       for Switches ("Ada") use ("-Es");
    end Binder;
+
+   package Linker is
+      case Time64_Wrap is
+         when "enabled" =>
+            for Linker_Options use
+              ("-Wl,-u,__wrap_gettimeofday",
+               "-Wl,--wrap=gettimeofday",
+               "-Wl,--wrap=clock_gettime",
+               "-Wl,--wrap=clock_getres",
+               "-Wl,--wrap=nanosleep",
+               "-Wl,--wrap=select",
+               "-Wl,--wrap=pthread_cond_timedwait");
+         when "disabled" =>
+            null;
+      end case;
+   end Linker;
 
 end SMTP_Client;

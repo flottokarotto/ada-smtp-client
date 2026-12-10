@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """End-to-end test runner for the Ada + SPARKTLS SMTP client."""
 
+import argparse
 import base64
 import email
 import os
+import shlex
 import socket
 import ssl
 import subprocess
@@ -14,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TEST_BIN = ROOT / "bin" / "test_smtp"
+RUNNER = []
 
 
 def run_openssl(args, cwd):
@@ -265,8 +268,9 @@ class MockSMTPServer:
 
 
 def run_client(*args):
+    cmd = RUNNER + [str(TEST_BIN)] + list(args)
     res = subprocess.run(
-        [str(TEST_BIN)] + list(args),
+        cmd,
         capture_output=True,
         text=True,
     )
@@ -287,6 +291,16 @@ def make_ssl_context(cert, key, min_ver, max_ver):
 
 
 def main():
+    global TEST_BIN, RUNNER
+
+    parser = argparse.ArgumentParser(description="Run SMTP + SPARKTLS unit and integration tests.")
+    parser.add_argument("--bin", type=Path, default=TEST_BIN, help="Path to test_smtp binary")
+    parser.add_argument("--runner", default="", help="Optional runner prefix (e.g. 'qemu-aarch64 -L /usr/aarch64-linux-gnu')")
+    cli_args = parser.parse_args()
+
+    TEST_BIN = cli_args.bin if cli_args.bin.is_absolute() else (ROOT / cli_args.bin)
+    RUNNER = shlex.split(cli_args.runner) if cli_args.runner else []
+
     if not TEST_BIN.exists():
         print(f"Missing {TEST_BIN}. Build with gprbuild -P smtp_tests.gpr", file=sys.stderr)
         return 1

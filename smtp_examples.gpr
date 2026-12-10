@@ -18,7 +18,12 @@ project SMTP_Examples is
    end Compiler;
 
    package Binder is
-      for Switches ("Ada") use ("-Es");
+      case SMTP_Client.Time64_Wrap is
+         when "enabled" =>
+            for Switches ("Ada") use ("-Es", "-static");
+         when "disabled" =>
+            for Switches ("Ada") use ("-Es");
+      end case;
    end Binder;
 
 end SMTP_Examples;
