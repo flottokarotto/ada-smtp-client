@@ -14,7 +14,22 @@ Alle Abhängigkeiten – einschließlich `SPARKTLS`, `SPARKNaCl` (SPARK-Neuimple
   - `smtp-base64.ads` / `smtp-base64.adb`: RFC 4648 / RFC 2045 Base64-Encoder
 - `examples/send_mail.adb`: CLI-Beispielprogramm (`bin/send_mail`)
 - `tests/`: Unit-Tests und End-to-End-Integrationstests (Plain, STARTTLS TLS 1.3/1.2, SMTPS, AUTH PLAIN/LOGIN, Attachments, Zertifikatsprüfung)
-- `vendor/`: Eingebettete Quellen von `SPARKTLS` und allen Transitiv-Abhängigkeiten (inkl. `SPARKNaCl`/TweetNaCl, siehe `vendor/VERSIONS.txt`)
+- `vendor/`: Eingebettete Quellen von `SPARKTLS` und allen Transitiv-Abhängigkeiten (inkl. `SPARKNaCl`/TweetNaCl, siehe `vendor/VERSIONS.txt` sowie jeweils `vendor/<paket>/UPSTREAM.txt` und `vendor/<paket>/config/*_config.gpr`)
+
+## Eingebettete Vendor-Pakete & Versionen (Git-Hashes)
+
+Alle eingebetteten Pakete stammen unverändert aus den unten genannten Upstream-Commits (mit minimalen lokalen GPR-Anpassungen für den Bau ohne Alire):
+
+| Paket | Version / Tag | Upstream-Repository | Git Commit Hash | Lizenz | Lokale Anpassungen |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Statische `config/sparktls_config.gpr` mit relativen `with`-Pfaden |
+| `sparknacl` (TweetNaCl) | `4.0.1` (`alire-4.0.1`) | https://github.com/rod-chapman/SPARKNaCl.git | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | BSD-3-Clause | Statische `config/sparknacl_config.gpr` |
+| `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `05aafe71040c003da74ca07b794c22401e8af292` | BSD-3-Clause | Statische `config/sparkx509_config.gpr` |
+| `sparktlscrypto` | `0.0.1` | https://github.com/docandrew/sparktlscrypto.git | `21dc0ba18801e2507fa37fbcf3149fedc81d617a` | BSD-3-Clause | Statische `config/sparktlscrypto_config.gpr` mit `with` auf `sparknacl` |
+| `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Statische `config/sparkmlkem_config.gpr`; relativer `libkeccak.gpr`-Pfad |
+| `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Statische `config/sparkmldsa_config.gpr`; relativer `libkeccak.gpr`-Pfad |
+| `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Statische `config/sparkentropy_config.gpr`; `sparkentropy.gpr` als statische Library |
+| `libkeccak` | `3.0.0` (`v3.0.0`) | https://github.com/damaki/libkeccak.git | `f33be1c8120196d90f600b14d669b11d16149bf9` | BSD-2-Clause / ISC | Statische `config/libkeccak_config.gpr`; `-fno-tree-vrp` im Optimize-Profil |
 
 ## Kompilieren (ohne Alire)
 

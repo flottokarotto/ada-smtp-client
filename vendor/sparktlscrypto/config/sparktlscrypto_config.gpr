@@ -1,5 +1,7 @@
 with "../../sparknacl/sparknacl.gpr";
 
 abstract project Sparktlscrypto_Config is
-   Crate_Version := "0.0.1";
+   Crate_Version   := "0.0.1";
+   Upstream_URL    := "https://github.com/docandrew/sparktlscrypto.git";
+   Upstream_Commit := "21dc0ba18801e2507fa37fbcf3149fedc81d617a";
 end Sparktlscrypto_Config;
