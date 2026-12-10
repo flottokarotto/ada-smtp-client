@@ -1,0 +1,376 @@
+pragma Ada_2022;
+
+with Ada.Command_Line;
+with Ada.Exceptions;
+with Ada.Streams;
+with Ada.Text_IO; use Ada.Text_IO;
+with SMTP;
+with SMTP.Authentication;
+with SMTP.Authentication.Login;
+with SMTP.Authentication.Plain;
+with SMTP.Base64;
+with SMTP.Client;
+
+procedure Test_SMTP is
+
+   use type SMTP.Reply_Code;
+
+   procedure Assert (Cond : Boolean; Msg : String) is
+   begin
+      if not Cond then
+         raise Program_Error with "Assertion failed: " & Msg;
+      end if;
+   end Assert;
+
+   procedure Run_Unit_Tests is
+      A1 : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Alice Example", "alice@example.com");
+      A2 : constant SMTP.E_Mail_Data := SMTP.Parse ("Bob <bob@example.org>");
+      A3 : constant SMTP.E_Mail_Data := SMTP.Parse ("carol@example.net (Carol)");
+      A4 : constant SMTP.E_Mail_Data := SMTP.Parse ("dave@example.io");
+      A5 : constant SMTP.E_Mail_Data := SMTP.Parse ("""Quoted, Name"" <q@example.com>");
+      S  : SMTP.Status;
+   begin
+      Assert (SMTP.Image (A1, SMTP.Full) = "Alice Example <alice@example.com>", "A1 Full");
+      Assert (SMTP.Image (A1, SMTP.Name) = "Alice Example", "A1 Name");
+      Assert (SMTP.Image (A1, SMTP.Address) = "alice@example.com", "A1 Address");
+      Assert (SMTP.Image (A2, SMTP.Full) = "Bob <bob@example.org>", "A2 Parse");
+      Assert (SMTP.Image (A3, SMTP.Full) = "Carol <carol@example.net>", "A3 Parse");
+      Assert (SMTP.Image (A4, SMTP.Full) = "dave@example.io", "A4 Parse");
+      Assert (SMTP.Image (A5, SMTP.Full) = "Quoted, Name <q@example.com>", "A5 Parse");
+
+      Assert (SMTP.Image (SMTP.Service_Ready) = "220", "Reply_Code Image");
+      Assert (SMTP.Message (SMTP.Requested_Action_Ok) = "250 Requested mail action okay, completed", "Reply_Code Message");
+
+      declare
+         Raised : Boolean := False;
+      begin
+         begin
+            declare
+               Dummy : constant String := SMTP.Name (299);
+               pragma Unreferenced (Dummy);
+            begin
+               null;
+            end;
+         exception
+            when SMTP.Reply_Code_Error =>
+               Raised := True;
+         end;
+         Assert (Raised, "Unknown Reply_Code raises Reply_Code_Error");
+      end;
+
+      SMTP.Clear (S);
+      Assert (SMTP.Is_Ok (S), "Cleared status is OK");
+      Assert (SMTP.Status_Code (S) = SMTP.Requested_Action_Ok, "Cleared status code is 250");
+      Assert (SMTP.Status_Message (S) = "", "Cleared status message is empty");
+      Assert (SMTP.Warnings (S) = "", "Cleared warnings is empty");
+
+      --  RFC 4648 Base64 vectors
+      Assert (SMTP.Base64.Encode ("") = "", "Base64 empty");
+      Assert (SMTP.Base64.Encode ("f") = "Zg==", "Base64 f");
+      Assert (SMTP.Base64.Encode ("fo") = "Zm8=", "Base64 fo");
+      Assert (SMTP.Base64.Encode ("foo") = "Zm9v", "Base64 foo");
+      Assert (SMTP.Base64.Encode ("foobar") = "Zm9vYmFy", "Base64 foobar");
+      Assert
+        (SMTP.Base64.Encode (ASCII.NUL & "user" & ASCII.NUL & "pass") = "AHVzZXIAcGFzcw==",
+         "Base64 AUTH PLAIN");
+
+      --  MIME 76-char line wrapping
+      declare
+         Long_Data : constant Ada.Streams.Stream_Element_Array (1 .. 60) := [others => 65];
+         Wrapped   : constant String := SMTP.Base64.Encode_MIME (Long_Data);
+      begin
+         Assert (Wrapped'Length = 82, "Base64 MIME wrap length: " & Natural'Image (Wrapped'Length));
+         Assert (Wrapped (77) = ASCII.CR and then Wrapped (78) = ASCII.LF, "Base64 MIME wrap CRLF");
+      end;
+
+      --  AUTH Image checks
+      declare
+         P : constant SMTP.Authentication.Plain.Credential :=
+           SMTP.Authentication.Plain.Initialize ("user", "pass");
+         L : constant SMTP.Authentication.Login.Credential :=
+           SMTP.Authentication.Login.Initialize ("user", "pass");
+      begin
+         Assert (SMTP.Authentication.Plain.Image (P) = "AHVzZXIAcGFzcw==", "Plain Image");
+         Assert (SMTP.Authentication.Login.Image (L) = "dXNlcg==", "Login Image");
+      end;
+
+      --  Header injection rejection (CR/LF in Subject)
+      declare
+         Srv      : constant SMTP.Receiver :=
+           SMTP.Client.Initialize ("127.0.0.1", Port => 2525, Security => SMTP.No);
+         Injected : Boolean := False;
+      begin
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => A1,
+               To      => A2,
+               Subject => "Bad" & ASCII.CR & ASCII.LF & "Bcc: evil@example.com",
+               Message => "hi",
+               Status  => S);
+         exception
+            when Constraint_Error =>
+               Injected := True;
+         end;
+         Assert (Injected, "CR/LF in Subject rejected");
+      end;
+
+      --  Missing file attachment raises Constraint_Error before network connect
+      declare
+         Srv     : constant SMTP.Receiver :=
+           SMTP.Client.Initialize ("127.0.0.1", Port => 2525, Security => SMTP.No);
+         Missing : Boolean := False;
+      begin
+         begin
+            SMTP.Client.Send
+              (Server      => Srv,
+               From        => A1,
+               To          => A2,
+               Subject     => "Attach",
+               Message     => "hi",
+               Attachments => [1 => SMTP.Client.File ("/nonexistent/file_12345.bin")],
+               Status      => S);
+         exception
+            when Constraint_Error =>
+               Missing := True;
+         end;
+         Assert (Missing, "Missing attachment raises Constraint_Error");
+      end;
+
+      Put_Line ("Unit tests passed.");
+   end Run_Unit_Tests;
+
+   Scenario : constant String :=
+     (if Ada.Command_Line.Argument_Count >= 1
+      then Ada.Command_Line.Argument (1)
+      else "--unit");
+
+begin
+   if Scenario = "--unit" then
+      Run_Unit_Tests;
+      return;
+   end if;
+
+   --  Live integration test scenarios:
+   --    test_smtp <scenario> <host> <port> [arg4] [arg5]
+   declare
+      Host   : constant String := Ada.Command_Line.Argument (2);
+      Port   : constant Positive := Positive'Value (Ada.Command_Line.Argument (3));
+      Arg4   : constant String :=
+        (if Ada.Command_Line.Argument_Count >= 4 then Ada.Command_Line.Argument (4) else "");
+      Arg5   : constant String :=
+        (if Ada.Command_Line.Argument_Count >= 5 then Ada.Command_Line.Argument (5) else "");
+      From_A : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Sender Name", "sender@example.com");
+      To_A   : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Alice", "alice@example.com");
+      CC_A   : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Bob", "bob@example.com");
+      BCC_A  : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Hidden", "bcc@example.com");
+      Status : SMTP.Status;
+   begin
+      if Scenario = "plain_bcc_dot" then
+         declare
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize (Host, Port => Port, Security => SMTP.No);
+            Body_Str : constant String :=
+              "Line 1" & ASCII.LF &
+              ".dotline" & ASCII.LF &
+              "..twodots" & ASCII.LF &
+              "." & ASCII.LF &
+              "Last line";
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => To_A,
+               Subject => "Plain + Dot Stuffing",
+               Message => Body_Str,
+               Status  => Status,
+               CC      => [1 => CC_A],
+               BCC     => [1 => BCC_A]);
+            Assert (SMTP.Is_Ok (Status), "plain_bcc_dot failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "starttls_plain" then
+         declare
+            Auth : aliased constant SMTP.Authentication.Plain.Credential :=
+              SMTP.Authentication.Plain.Initialize ("testuser", "s3cr3t!");
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.STARTTLS,
+                 Credential  => Auth'Access,
+                 CA_File     => Arg4);
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => To_A,
+               Subject => "STARTTLS TLS 1.3 + AUTH PLAIN",
+               Message => "Encrypted via SPARKTLS!",
+               Status  => Status);
+            Assert (SMTP.Is_Ok (Status), "starttls_plain failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "starttls_login" then
+         declare
+            Auth : aliased constant SMTP.Authentication.Login.Credential :=
+              SMTP.Authentication.Login.Initialize ("loginuser", "loginpass!");
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.STARTTLS,
+                 Credential  => Auth'Access,
+                 CA_File     => Arg4);
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => To_A,
+               Subject => "STARTTLS TLS 1.2 + AUTH LOGIN",
+               Message => "TLS 1.2 + AUTH LOGIN via SPARKTLS!",
+               Status  => Status);
+            Assert (SMTP.Is_Ok (Status), "starttls_login failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "tls_attachments" then
+         declare
+            Srv : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.TLS,
+                 CA_File     => Arg4);
+            Att : constant SMTP.Client.Attachment_Set :=
+              [1 => SMTP.Client.File (Arg5),
+               2 => SMTP.Client.Base64_Data ("inline.txt", SMTP.Base64.Encode ("Inline-Data-123"))];
+         begin
+            SMTP.Client.Send
+              (Server      => Srv,
+               From        => From_A,
+               To          => [1 => To_A],
+               Subject     => "SMTPS + Attachments",
+               Message     => "See attached files.",
+               Attachments => Att,
+               Status      => Status);
+            Assert (SMTP.Is_Ok (Status), "tls_attachments failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "source_and_file" then
+         declare
+            Srv : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.STARTTLS,
+                 CA_File     => Arg4);
+            Raw_Email : constant String :=
+              "From: sender@example.com" & ASCII.CR & ASCII.LF &
+              "To: alice@example.com" & ASCII.CR & ASCII.LF &
+              "Subject: Raw Source" & ASCII.CR & ASCII.LF &
+              ASCII.CR & ASCII.LF &
+              "Pre-composed body.";
+         begin
+            SMTP.Client.Send
+              (Server   => Srv,
+               From     => From_A,
+               To       => To_A,
+               Subject  => "Message_File Test",
+               Filename => SMTP.Client.Message_File (Arg5),
+               Status   => Status);
+            Assert (SMTP.Is_Ok (Status), "Message_File send failed: " & SMTP.Status_Message (Status));
+
+            SMTP.Client.Send
+              (Server => Srv,
+               From   => From_A,
+               To     => [1 => To_A],
+               Source => Raw_Email,
+               Status => Status);
+            Assert (SMTP.Is_Ok (Status), "Raw Source send failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "partial_rcpt" then
+         declare
+            Srv   : constant SMTP.Receiver :=
+              SMTP.Client.Initialize (Host, Port => Port, Security => SMTP.No);
+            Bad_A : constant SMTP.E_Mail_Data := SMTP.E_Mail ("Bad", "reject@example.com");
+         begin
+            --  To_All => True should fail on rejected recipient
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => [1 => Bad_A, 2 => To_A],
+               Subject => "To_All True",
+               Message => "Should abort",
+               Status  => Status,
+               To_All  => True);
+            Assert (not SMTP.Is_Ok (Status), "To_All => True must fail on 550");
+            Assert (SMTP.Status_Code (Status) = 550, "Expected 550 code");
+
+            --  To_All => False should succeed with warning
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => [1 => Bad_A, 2 => To_A],
+               Subject => "To_All False",
+               Message => "Partial delivery OK",
+               Status  => Status,
+               To_All  => False);
+            Assert (SMTP.Is_Ok (Status), "To_All => False must succeed: " & SMTP.Status_Message (Status));
+            Assert (SMTP.Warnings (Status)'Length > 0, "Expected non-empty Warnings");
+         end;
+
+      elsif Scenario = "untrusted_reject" then
+         declare
+            Srv : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name        => Host,
+                 Port               => Port,
+                 Security           => SMTP.TLS,
+                 CA_File            => Arg4,
+                 Verify_Certificate => True);
+            Rejected : Boolean := False;
+         begin
+            begin
+               SMTP.Client.Send
+                 (Server  => Srv,
+                  From    => From_A,
+                  To      => To_A,
+                  Subject => "Should fail TLS",
+                  Message => "hi",
+                  Status  => Status);
+            exception
+               when SMTP.Server_Error =>
+                  Rejected := True;
+            end;
+            Assert (Rejected, "Untrusted CA must raise Server_Error");
+         end;
+
+      elsif Scenario = "untrusted_insecure" then
+         declare
+            Srv : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name        => Host,
+                 Port               => Port,
+                 Security           => SMTP.TLS,
+                 Verify_Certificate => False);
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => To_A,
+               Subject => "Insecure Skip Verify",
+               Message => "Accepted with Verify_Certificate => False",
+               Status  => Status);
+            Assert (SMTP.Is_Ok (Status), "untrusted_insecure failed: " & SMTP.Status_Message (Status));
+         end;
+
+      else
+         raise Program_Error with "Unknown test scenario: " & Scenario;
+      end if;
+   end;
+exception
+   when E : others =>
+      Put_Line (Standard_Error, "FAIL: " & Ada.Exceptions.Exception_Message (E));
+      Ada.Command_Line.Set_Exit_Status (1);
+end Test_SMTP;

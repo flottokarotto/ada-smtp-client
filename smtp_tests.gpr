@@ -1,0 +1,25 @@
+with "smtp_client.gpr";
+
+project SMTP_Tests is
+
+   for Source_Dirs use ("tests");
+   for Object_Dir use "obj/tests";
+   for Exec_Dir use "bin";
+   for Create_Missing_Dirs use "True";
+   for Main use ("test_smtp.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat2022",
+         "-O2",
+         "-g",
+         "-gnatwa",
+         "-gnatQ",
+         "-gnatw.X");
+   end Compiler;
+
+   package Binder is
+      for Switches ("Ada") use ("-Es");
+   end Binder;
+
+end SMTP_Tests;
