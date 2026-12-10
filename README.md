@@ -149,3 +149,8 @@ cp .env.mailtrap.example .env.mailtrap
 ```
 
 By default, the Mailtrap test connects to `sandbox.smtp.mailtrap.io:2525` using `STARTTLS`, `AUTH PLAIN`, and certificate verification against the system CA store (`MAILTRAP_AUTH=login`, `MAILTRAP_PORT=587`, or `MAILTRAP_SECURITY=tls` are also supported).
+
+## License
+
+- **SMTP Client, Examples, and Tests (`src/`, `examples/`, `tests/`):** Licensed under the **BSD Zero Clause License (`0BSD`)** — see [LICENSE](LICENSE). No binary or source attribution is required.
+- **Vendored Third-Party Libraries (`vendor/`):** Remain under their respective upstream permissive licenses (`BSD-3-Clause`, `Apache-2.0`, `BSD-2-Clause / ISC`), each accompanied by its own `LICENSE`/`LICENCE.md` and `NOTICE` file (see the table above and `vendor/VERSIONS.txt`).
