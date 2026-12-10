@@ -1,0 +1,924 @@
+pragma Ada_2022;
+
+with Ada.Calendar;
+with Ada.Calendar.Formatting;
+with Ada.Characters.Handling;
+with Ada.Directories;
+with Ada.Streams;
+with Ada.Streams.Stream_IO;
+with Ada.Strings.Fixed;
+with SMTP.Authentication;
+with SMTP.Base64;
+with SMTP.Transport;
+
+package body SMTP.Client is
+
+   Boundary_Counter : Natural := 0;
+
+   protected Counter_Guard is
+      procedure Next_ID (Value : out Natural);
+   end Counter_Guard;
+
+   protected body Counter_Guard is
+      procedure Next_ID (Value : out Natural) is
+      begin
+         Boundary_Counter := Boundary_Counter + 1;
+         Value := Boundary_Counter;
+      end Next_ID;
+   end Counter_Guard;
+
+   ---------------------------------------------------------------------------
+   --  Validation & Formatting Helpers
+   ---------------------------------------------------------------------------
+
+   function Has_Control_Line_Break (S : String) return Boolean is
+   begin
+      for C of S loop
+         if C = ASCII.CR or else C = ASCII.LF or else C = ASCII.NUL then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Has_Control_Line_Break;
+
+   procedure Validate_Header_Value (Label, Value : String) is
+   begin
+      if Has_Control_Line_Break (Value) then
+         raise Constraint_Error
+           with Label & " contains forbidden CR, LF, or NUL character";
+      end if;
+   end Validate_Header_Value;
+
+   procedure Validate_Address (Addr : E_Mail_Data) is
+      Email : constant String := Image (Addr, Address);
+      Name  : constant String := Image (Addr, SMTP.Name);
+   begin
+      if Email'Length = 0 then
+         raise Constraint_Error with "E-mail address cannot be empty";
+      end if;
+      Validate_Header_Value ("E-mail address", Email);
+      Validate_Header_Value ("E-mail display name", Name);
+   end Validate_Address;
+
+   function Format_Recipient_List (List : Recipients) return String is
+      Buf : Unbounded_String;
+   begin
+      for I in List'Range loop
+         if I > List'First then
+            Append (Buf, ", ");
+         end if;
+         Append (Buf, Image (List (I), Full));
+      end loop;
+      return To_String (Buf);
+   end Format_Recipient_List;
+
+   function Two_Digits (N : Natural) return String is
+      D1 : constant Character := Character'Val (Character'Pos ('0') + (N / 10) mod 10);
+      D2 : constant Character := Character'Val (Character'Pos ('0') + N mod 10);
+   begin
+      return D1 & D2;
+   end Two_Digits;
+
+   function Four_Digits (N : Natural) return String is
+      D1 : constant Character := Character'Val (Character'Pos ('0') + (N / 1000) mod 10);
+      D2 : constant Character := Character'Val (Character'Pos ('0') + (N / 100) mod 10);
+      D3 : constant Character := Character'Val (Character'Pos ('0') + (N / 10) mod 10);
+      D4 : constant Character := Character'Val (Character'Pos ('0') + N mod 10);
+   begin
+      return D1 & D2 & D3 & D4;
+   end Four_Digits;
+
+   function Format_RFC5322_Date return String is
+      use Ada.Calendar;
+      use Ada.Calendar.Formatting;
+
+      Now : constant Time := Clock;
+      Y   : Year_Number;
+      Mo  : Month_Number;
+      D   : Day_Number;
+      Hr  : Hour_Number;
+      Mn  : Minute_Number;
+      Sc  : Second_Number;
+      SS  : Second_Duration;
+      Dow : Day_Name;
+
+      Day_Names : constant array (Day_Name) of String (1 .. 3) :=
+        [Monday    => "Mon",
+         Tuesday   => "Tue",
+         Wednesday => "Wed",
+         Thursday  => "Thu",
+         Friday    => "Fri",
+         Saturday  => "Sat",
+         Sunday    => "Sun"];
+
+      Month_Names : constant array (Month_Number) of String (1 .. 3) :=
+        [1  => "Jan", 2  => "Feb", 3  => "Mar", 4  => "Apr",
+         5  => "May", 6  => "Jun", 7  => "Jul", 8  => "Aug",
+         9  => "Sep", 10 => "Oct", 11 => "Nov", 12 => "Dec"];
+   begin
+      Split (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);
+      Dow := Day_Of_Week (Now);
+      return
+        Day_Names (Dow) & ", " &
+        Two_Digits (Natural (D)) & " " &
+        Month_Names (Mo) & " " &
+        Four_Digits (Natural (Y)) & " " &
+        Two_Digits (Natural (Hr)) & ":" &
+        Two_Digits (Natural (Mn)) & ":" &
+        Two_Digits (Natural (Sc)) & " +0000";
+   end Format_RFC5322_Date;
+
+   function Make_Unique_Token return String is
+      ID : Natural;
+      T  : constant Ada.Calendar.Time := Ada.Calendar.Clock;
+      S  : constant Natural := Natural (Ada.Calendar.Seconds (T));
+   begin
+      Counter_Guard.Next_ID (ID);
+      declare
+         ID_Img : constant String := Natural'Image (ID);
+         S_Img  : constant String := Natural'Image (S);
+      begin
+         return
+           S_Img (S_Img'First + 1 .. S_Img'Last) & "." &
+           ID_Img (ID_Img'First + 1 .. ID_Img'Last);
+      end;
+   end Make_Unique_Token;
+
+   function Read_File_Bytes
+     (Path : String) return Ada.Streams.Stream_Element_Array
+   is
+      use Ada.Streams;
+      use Ada.Streams.Stream_IO;
+      F    : File_Type;
+      Size : Ada.Streams.Stream_IO.Count;
+   begin
+      begin
+         Open (F, In_File, Path);
+      exception
+         when others =>
+            raise Constraint_Error with "Cannot open file: " & Path;
+      end;
+
+      Size := Ada.Streams.Stream_IO.Size (F);
+      declare
+         Buf  : Stream_Element_Array (1 .. Stream_Element_Offset (Size));
+         Last : Stream_Element_Offset;
+      begin
+         if Size > 0 then
+            Read (F, Buf, Last);
+         end if;
+         Close (F);
+         return Buf;
+      exception
+         when others =>
+            if Is_Open (F) then
+               Close (F);
+            end if;
+            raise Constraint_Error with "Failed to read file: " & Path;
+      end;
+   end Read_File_Bytes;
+
+   function Read_File_Text (Path : String) return String is
+      Raw : constant Ada.Streams.Stream_Element_Array := Read_File_Bytes (Path);
+      Res : String (1 .. Raw'Length);
+      J   : Natural := 1;
+   begin
+      for B of Raw loop
+         Res (J) := Character'Val (B);
+         J := J + 1;
+      end loop;
+      return Res;
+   end Read_File_Text;
+
+   function Base_Filename (Path : String) return String is
+   begin
+      return Ada.Directories.Simple_Name (Path);
+   exception
+      when others =>
+         return Path;
+   end Base_Filename;
+
+   function Escape_Quotes (S : String) return String is
+      Buf : Unbounded_String;
+   begin
+      for C of S loop
+         if C = '"' or else C = '\' then
+            Append (Buf, '\');
+         end if;
+         Append (Buf, C);
+      end loop;
+      return To_String (Buf);
+   end Escape_Quotes;
+
+   function Normalize_Base64_Lines (B64 : String) return String is
+      Buf : Unbounded_String;
+      Col : Natural := 0;
+   begin
+      for C of B64 loop
+         if C /= ASCII.CR and then C /= ASCII.LF then
+            if Col = 76 then
+               Append (Buf, ASCII.CR & ASCII.LF);
+               Col := 0;
+            end if;
+            Append (Buf, C);
+            Col := Col + 1;
+         end if;
+      end loop;
+      return To_String (Buf);
+   end Normalize_Base64_Lines;
+
+   function Has_Capability (EHLO_Text, Cap : String) return Boolean is
+      Upper_Text : constant String := Ada.Characters.Handling.To_Upper (EHLO_Text);
+      Upper_Cap  : constant String := Ada.Characters.Handling.To_Upper (Cap);
+      Pos        : Natural := Upper_Text'First;
+      Idx        : Natural;
+   begin
+      while Pos <= Upper_Text'Last loop
+         Idx := Ada.Strings.Fixed.Index (Upper_Text (Pos .. Upper_Text'Last), Upper_Cap);
+         exit when Idx = 0;
+
+         declare
+            Before_OK : constant Boolean :=
+              Idx = Upper_Text'First
+              or else Upper_Text (Idx - 1) in ' ' | ASCII.LF | ASCII.CR | ASCII.HT;
+            After_Pos : constant Natural := Idx + Upper_Cap'Length;
+            After_OK  : constant Boolean :=
+              After_Pos > Upper_Text'Last
+              or else Upper_Text (After_Pos) in ' ' | ASCII.LF | ASCII.CR | ASCII.HT;
+         begin
+            if Before_OK and then After_OK then
+               return True;
+            end if;
+         end;
+
+         Pos := Idx + 1;
+      end loop;
+      return False;
+   end Has_Capability;
+
+   ---------------------------------------------------------------------------
+   --  RFC 5321 Section 4.5.2 Dot-Stuffing + CRLF Normalization
+   ---------------------------------------------------------------------------
+
+   procedure Send_Dot_Stuffed_Message
+     (Conn   : in out Transport.Connection;
+      Source : String)
+   is
+      Out_Buf        : Unbounded_String;
+      At_Line_Start  : Boolean := True;
+      Ended_With_EOL : Boolean := True;
+      I              : Natural := Source'First;
+
+      procedure Flush_Chunk is
+      begin
+         if Length (Out_Buf) > 0 then
+            Transport.Send_Raw (Conn, To_String (Out_Buf));
+            Out_Buf := Null_Unbounded_String;
+         end if;
+      end Flush_Chunk;
+   begin
+      while I <= Source'Last loop
+         declare
+            C : constant Character := Source (I);
+         begin
+            if C = ASCII.CR then
+               if I < Source'Last and then Source (I + 1) = ASCII.LF then
+                  I := I + 1;
+               end if;
+               Append (Out_Buf, ASCII.CR & ASCII.LF);
+               At_Line_Start := True;
+               Ended_With_EOL := True;
+            elsif C = ASCII.LF then
+               Append (Out_Buf, ASCII.CR & ASCII.LF);
+               At_Line_Start := True;
+               Ended_With_EOL := True;
+            else
+               if At_Line_Start and then C = '.' then
+                  Append (Out_Buf, '.');
+               end if;
+               Append (Out_Buf, C);
+               At_Line_Start := False;
+               Ended_With_EOL := False;
+            end if;
+
+            if Length (Out_Buf) >= 16384 then
+               Flush_Chunk;
+            end if;
+         end;
+         I := I + 1;
+      end loop;
+
+      if not Ended_With_EOL or else Source'Length = 0 then
+         Append (Out_Buf, ASCII.CR & ASCII.LF);
+      end if;
+      Append (Out_Buf, "." & ASCII.CR & ASCII.LF);
+      Flush_Chunk;
+   end Send_Dot_Stuffed_Message;
+
+   ---------------------------------------------------------------------------
+   --  Core SMTP Transaction
+   ---------------------------------------------------------------------------
+
+   procedure Read_Server_Reply
+     (Conn      : in out Transport.Connection;
+      Reply     : out Server_Reply;
+      Full_Text : out Unbounded_String)
+   is
+      Code   : Reply_Code;
+      Reason : Unbounded_String;
+   begin
+      Transport.Read_Reply (Conn, Code, Reason, Full_Text);
+      Set_Reply (Code, To_String (Reason), Reply);
+   end Read_Server_Reply;
+
+   procedure Read_Server_Reply
+     (Conn  : in out Transport.Connection;
+      Reply : out Server_Reply)
+   is
+      Ignored : Unbounded_String;
+   begin
+      Read_Server_Reply (Conn, Reply, Ignored);
+   end Read_Server_Reply;
+
+   procedure Safe_Quit (Conn : in out Transport.Connection) is
+      Reply : Server_Reply;
+   begin
+      if Transport.Is_Connected (Conn) then
+         Transport.Send_Line (Conn, "QUIT");
+         Read_Server_Reply (Conn, Reply);
+      end if;
+   exception
+      when others => null;
+   end Safe_Quit;
+
+   procedure Send_Raw_Transaction
+     (Server : Receiver;
+      From   : E_Mail_Data;
+      To     : Recipients;
+      CC     : Recipients;
+      BCC    : Recipients;
+      Source : String;
+      To_All : Boolean;
+      Status : out SMTP.Status)
+   is
+      Conn           : Transport.Connection;
+      Reply          : Server_Reply;
+      EHLO_Text      : Unbounded_String;
+      Domain         : constant String :=
+        (if Client_Domain (Server)'Length > 0
+         then Client_Domain (Server)
+         else "localhost");
+      Accepted_Count : Natural := 0;
+
+      procedure Do_RCPT (List : Recipients; Aborted : out Boolean) is
+      begin
+         Aborted := False;
+         for R of List loop
+            Transport.Send_Line (Conn, "RCPT TO:<" & Image (R, Address) & ">");
+            Read_Server_Reply (Conn, Reply);
+
+            if Status_Code (SMTP.Status (Reply)) in 250 .. 251 then
+               Accepted_Count := Accepted_Count + 1;
+            else
+               if To_All then
+                  Add (Reply, Status);
+                  Aborted := True;
+                  return;
+               else
+                  Add_Warning (Status, Image (R, Address) & ": " & Image (Reply));
+               end if;
+            end if;
+         end loop;
+      end Do_RCPT;
+
+      Aborted : Boolean := False;
+   begin
+      Clear (Status);
+
+      Validate_Header_Value ("Client domain", Domain);
+      Validate_Address (From);
+      for R of To loop
+         Validate_Address (R);
+      end loop;
+      for R of CC loop
+         Validate_Address (R);
+      end loop;
+      for R of BCC loop
+         Validate_Address (R);
+      end loop;
+
+      if To'Length = 0 and then CC'Length = 0 and then BCC'Length = 0 then
+         raise Constraint_Error with "At least one recipient (To, CC, or BCC) is required";
+      end if;
+
+      Transport.Connect (Conn, Server);
+
+      --  1. Read server greeting (220)
+      Read_Server_Reply (Conn, Reply);
+      if Status_Code (SMTP.Status (Reply)) /= Service_Ready then
+         Add (Reply, Status);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      --  2. EHLO (with HELO fallback only on plain unauthenticated connections)
+      Transport.Send_Line (Conn, "EHLO " & Domain);
+      Read_Server_Reply (Conn, Reply, EHLO_Text);
+
+      if (Status_Code (SMTP.Status (Reply)) = Syntax_Error
+          or else Status_Code (SMTP.Status (Reply)) = 502)
+        and then Security (Server) = No
+        and then Credential (Server) = null
+      then
+         Transport.Send_Line (Conn, "HELO " & Domain);
+         Read_Server_Reply (Conn, Reply, EHLO_Text);
+      end if;
+
+      if Status_Code (SMTP.Status (Reply)) /= Requested_Action_Ok then
+         Add (Reply, Status);
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      --  3. STARTTLS upgrade (RFC 3207)
+      if Security (Server) = STARTTLS then
+         if not Has_Capability (To_String (EHLO_Text), "STARTTLS") then
+            Transport.Close (Conn);
+            raise Server_Error with "SMTP server does not advertise STARTTLS";
+         end if;
+
+         Transport.Send_Line (Conn, "STARTTLS");
+         Read_Server_Reply (Conn, Reply);
+         if Status_Code (SMTP.Status (Reply)) /= Service_Ready then
+            Transport.Close (Conn);
+            raise Server_Error with "STARTTLS rejected: " & Image (Reply);
+         end if;
+
+         Transport.Start_TLS (Conn, Server);
+
+         --  RFC 3207 4.2: Must re-issue EHLO after TLS negotiation
+         Transport.Send_Line (Conn, "EHLO " & Domain);
+         Read_Server_Reply (Conn, Reply, EHLO_Text);
+         if Status_Code (SMTP.Status (Reply)) /= Requested_Action_Ok then
+            Add (Reply, Status);
+            Safe_Quit (Conn);
+            Transport.Close (Conn);
+            return;
+         end if;
+      end if;
+
+      --  4. Authentication (if configured)
+      if Credential (Server) /= null then
+         declare
+            Auth_Status : SMTP.Status;
+         begin
+            Authentication.Before_Send (Credential (Server).all, Conn, Auth_Status);
+            if not Is_Ok (Auth_Status) then
+               Status := Auth_Status;
+               Safe_Quit (Conn);
+               Transport.Close (Conn);
+               return;
+            end if;
+         end;
+      end if;
+
+      --  5. MAIL FROM
+      Transport.Send_Line (Conn, "MAIL FROM:<" & Image (From, Address) & ">");
+      Read_Server_Reply (Conn, Reply);
+      if Status_Code (SMTP.Status (Reply)) /= Requested_Action_Ok then
+         Add (Reply, Status);
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      --  6. RCPT TO for To, CC, and BCC
+      Do_RCPT (To, Aborted);
+      if Aborted then
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      Do_RCPT (CC, Aborted);
+      if Aborted then
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      Do_RCPT (BCC, Aborted);
+      if Aborted then
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      if Accepted_Count = 0 then
+         Set_Error (Status, 554, "No recipients accepted");
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      --  7. DATA
+      Transport.Send_Line (Conn, "DATA");
+      Read_Server_Reply (Conn, Reply);
+      if Status_Code (SMTP.Status (Reply)) /= Start_Mail_Input then
+         Add (Reply, Status);
+         Safe_Quit (Conn);
+         Transport.Close (Conn);
+         return;
+      end if;
+
+      Send_Dot_Stuffed_Message (Conn, Source);
+
+      Read_Server_Reply (Conn, Reply);
+      Add (Reply, Status);
+
+      --  8. QUIT & cleanup
+      Safe_Quit (Conn);
+
+      if Credential (Server) /= null then
+         declare
+            After_Status : SMTP.Status;
+         begin
+            Authentication.After_Send (Credential (Server).all, Conn, After_Status);
+         exception
+            when others => null;
+         end;
+      end if;
+
+      Transport.Close (Conn);
+   exception
+      when others =>
+         Transport.Close (Conn);
+         raise;
+   end Send_Raw_Transaction;
+
+   ---------------------------------------------------------------------------
+   --  RFC 5322 / MIME Composition
+   ---------------------------------------------------------------------------
+
+   function Compose_Headers
+     (Server  : Receiver;
+      From    : E_Mail_Data;
+      To      : Recipients;
+      CC      : Recipients;
+      Subject : String) return Unbounded_String
+   is
+      Domain : constant String :=
+        (if Client_Domain (Server)'Length > 0
+         then Client_Domain (Server)
+         else "localhost");
+      Hdr    : Unbounded_String;
+   begin
+      Validate_Header_Value ("Subject", Subject);
+      Validate_Header_Value ("Client domain", Domain);
+
+      Append (Hdr, "Date: " & Format_RFC5322_Date & ASCII.CR & ASCII.LF);
+      Append (Hdr, "From: " & Image (From, Full) & ASCII.CR & ASCII.LF);
+      if To'Length > 0 then
+         Append (Hdr, "To: " & Format_Recipient_List (To) & ASCII.CR & ASCII.LF);
+      end if;
+      if CC'Length > 0 then
+         Append (Hdr, "Cc: " & Format_Recipient_List (CC) & ASCII.CR & ASCII.LF);
+      end if;
+      Append (Hdr, "Subject: " & Subject & ASCII.CR & ASCII.LF);
+      Append
+        (Hdr,
+         "Message-ID: <" & Make_Unique_Token & "@" & Domain & ">" &
+         ASCII.CR & ASCII.LF);
+      Append (Hdr, "MIME-Version: 1.0" & ASCII.CR & ASCII.LF);
+      return Hdr;
+   end Compose_Headers;
+
+   function Compose_Plain_Email
+     (Server  : Receiver;
+      From    : E_Mail_Data;
+      To      : Recipients;
+      CC      : Recipients;
+      Subject : String;
+      Body_Text : String) return String
+   is
+      Msg : Unbounded_String := Compose_Headers (Server, From, To, CC, Subject);
+   begin
+      Append (Msg, "Content-Type: text/plain; charset=UTF-8" & ASCII.CR & ASCII.LF);
+      Append (Msg, "Content-Transfer-Encoding: 8bit" & ASCII.CR & ASCII.LF);
+      Append (Msg, ASCII.CR & ASCII.LF);
+      Append (Msg, Body_Text);
+      return To_String (Msg);
+   end Compose_Plain_Email;
+
+   function Compose_Multipart_Email
+     (Server      : Receiver;
+      From        : E_Mail_Data;
+      To          : Recipients;
+      CC          : Recipients;
+      Subject     : String;
+      Body_Text   : String;
+      Attachments : Attachment_Set) return String
+   is
+      Boundary : constant String := "----=_SMTP_Ada_" & Make_Unique_Token;
+      Msg      : Unbounded_String := Compose_Headers (Server, From, To, CC, Subject);
+   begin
+      --  Pre-validate & pre-read all attachment files before opening network
+      --  connection, so missing files raise Constraint_Error immediately.
+      declare
+         type Encoded_Part is record
+            Filename : Unbounded_String;
+            B64_Data : Unbounded_String;
+         end record;
+         Parts : array (Attachments'Range) of Encoded_Part;
+      begin
+         for I in Attachments'Range loop
+            declare
+               Raw_Name : constant String := To_String (Attachments (I).Name);
+            begin
+               Validate_Header_Value ("Attachment name", Raw_Name);
+               case Attachments (I).Kind is
+                  when File_Mode =>
+                     declare
+                        Bytes : constant Ada.Streams.Stream_Element_Array :=
+                          Read_File_Bytes (Raw_Name);
+                        Disp_Name : constant String := Base_Filename (Raw_Name);
+                     begin
+                        Validate_Header_Value ("Attachment filename", Disp_Name);
+                        Parts (I).Filename := To_Unbounded_String (Disp_Name);
+                        Parts (I).B64_Data :=
+                          To_Unbounded_String (Base64.Encode_MIME (Bytes));
+                     end;
+                  when Base64_Mode =>
+                     Parts (I).Filename := To_Unbounded_String (Base_Filename (Raw_Name));
+                     Parts (I).B64_Data :=
+                       To_Unbounded_String
+                         (Normalize_Base64_Lines
+                            (To_String (Attachments (I).Data)));
+               end case;
+            end;
+         end loop;
+
+         Append
+           (Msg,
+            "Content-Type: multipart/mixed; boundary=""" & Boundary & """" &
+            ASCII.CR & ASCII.LF);
+         Append (Msg, ASCII.CR & ASCII.LF);
+         Append (Msg, "This is a multi-part message in MIME format." & ASCII.CR & ASCII.LF);
+
+         --  Text part
+         Append (Msg, "--" & Boundary & ASCII.CR & ASCII.LF);
+         Append (Msg, "Content-Type: text/plain; charset=UTF-8" & ASCII.CR & ASCII.LF);
+         Append (Msg, "Content-Transfer-Encoding: 8bit" & ASCII.CR & ASCII.LF);
+         Append (Msg, ASCII.CR & ASCII.LF);
+         Append (Msg, Body_Text);
+         Append (Msg, ASCII.CR & ASCII.LF);
+
+         --  Attachment parts
+         for I in Parts'Range loop
+            declare
+               Esc_Name : constant String :=
+                 Escape_Quotes (To_String (Parts (I).Filename));
+            begin
+               Append (Msg, "--" & Boundary & ASCII.CR & ASCII.LF);
+               Append
+                 (Msg,
+                  "Content-Type: application/octet-stream; name=""" &
+                  Esc_Name & """" & ASCII.CR & ASCII.LF);
+               Append (Msg, "Content-Transfer-Encoding: base64" & ASCII.CR & ASCII.LF);
+               Append
+                 (Msg,
+                  "Content-Disposition: attachment; filename=""" &
+                  Esc_Name & """" & ASCII.CR & ASCII.LF);
+               Append (Msg, ASCII.CR & ASCII.LF);
+               Append (Msg, To_String (Parts (I).B64_Data));
+               Append (Msg, ASCII.CR & ASCII.LF);
+            end;
+         end loop;
+
+         Append (Msg, "--" & Boundary & "--" & ASCII.CR & ASCII.LF);
+         return To_String (Msg);
+      end;
+   end Compose_Multipart_Email;
+
+   ---------------------------------------------------------------------------
+   --  Public Client API
+   ---------------------------------------------------------------------------
+
+   ----------
+   -- File --
+   ----------
+
+   function File (Filename : String) return Attachment is
+   begin
+      if Filename'Length = 0 then
+         raise Constraint_Error with "Attachment filename cannot be empty";
+      end if;
+      return (Kind => File_Mode, Name => To_Unbounded_String (Filename));
+   end File;
+
+   -----------------
+   -- Base64_Data --
+   -----------------
+
+   function Base64_Data (Name, Content : String) return Attachment is
+   begin
+      if Name'Length = 0 then
+         raise Constraint_Error with "Attachment name cannot be empty";
+      end if;
+      return
+        (Kind => Base64_Mode,
+         Name => To_Unbounded_String (Name),
+         Data => To_Unbounded_String (Content));
+   end Base64_Data;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server  : Receiver;
+      From    : E_Mail_Data;
+      To      : E_Mail_Data;
+      Subject : String;
+      Message : String;
+      Status  : out SMTP.Status;
+      CC      : Recipients := No_Recipient;
+      BCC     : Recipients := No_Recipient;
+      To_All  : Boolean    := True)
+   is
+   begin
+      Send
+        (Server  => Server,
+         From    => From,
+         To      => Recipients'[1 => To],
+         Subject => Subject,
+         Message => Message,
+         Status  => Status,
+         CC      => CC,
+         BCC     => BCC,
+         To_All  => To_All);
+   end Send;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server      : Receiver;
+      From        : E_Mail_Data;
+      To          : E_Mail_Data;
+      Subject     : String;
+      Message     : String := "";
+      Attachments : Attachment_Set;
+      Status      : out SMTP.Status;
+      CC          : Recipients := No_Recipient;
+      BCC         : Recipients := No_Recipient;
+      To_All      : Boolean    := True)
+   is
+   begin
+      Send
+        (Server      => Server,
+         From        => From,
+         To          => Recipients'[1 => To],
+         Subject     => Subject,
+         Message     => Message,
+         Attachments => Attachments,
+         Status      => Status,
+         CC          => CC,
+         BCC         => BCC,
+         To_All      => To_All);
+   end Send;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server   : Receiver;
+      From     : E_Mail_Data;
+      To       : E_Mail_Data;
+      Subject  : String;
+      Filename : Message_File;
+      Status   : out SMTP.Status;
+      CC       : Recipients := No_Recipient;
+      BCC      : Recipients := No_Recipient;
+      To_All   : Boolean    := True)
+   is
+      Body_Text : constant String := Read_File_Text (String (Filename));
+   begin
+      Send
+        (Server  => Server,
+         From    => From,
+         To      => Recipients'[1 => To],
+         Subject => Subject,
+         Message => Body_Text,
+         Status  => Status,
+         CC      => CC,
+         BCC     => BCC,
+         To_All  => To_All);
+   end Send;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server  : Receiver;
+      From    : E_Mail_Data;
+      To      : Recipients;
+      Subject : String;
+      Message : String;
+      Status  : out SMTP.Status;
+      CC      : Recipients := No_Recipient;
+      BCC     : Recipients := No_Recipient;
+      To_All  : Boolean    := True)
+   is
+      Source : constant String :=
+        Compose_Plain_Email (Server, From, To, CC, Subject, Message);
+   begin
+      Send_Raw_Transaction
+        (Server => Server,
+         From   => From,
+         To     => To,
+         CC     => CC,
+         BCC    => BCC,
+         Source => Source,
+         To_All => To_All,
+         Status => Status);
+   end Send;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server : Receiver;
+      From   : E_Mail_Data;
+      To     : Recipients;
+      Source : String;
+      Status : out SMTP.Status;
+      CC     : Recipients := No_Recipient;
+      BCC    : Recipients := No_Recipient;
+      To_All : Boolean    := True)
+   is
+   begin
+      Send_Raw_Transaction
+        (Server => Server,
+         From   => From,
+         To     => To,
+         CC     => CC,
+         BCC    => BCC,
+         Source => Source,
+         To_All => To_All,
+         Status => Status);
+   end Send;
+
+   ----------
+   -- Send --
+   ----------
+
+   procedure Send
+     (Server      : Receiver;
+      From        : E_Mail_Data;
+      To          : Recipients;
+      Subject     : String;
+      Message     : String := "";
+      Attachments : Attachment_Set;
+      Status      : out SMTP.Status;
+      CC          : Recipients := No_Recipient;
+      BCC         : Recipients := No_Recipient;
+      To_All      : Boolean    := True)
+   is
+   begin
+      if Attachments'Length = 0 then
+         Send
+           (Server  => Server,
+            From    => From,
+            To      => To,
+            Subject => Subject,
+            Message => Message,
+            Status  => Status,
+            CC      => CC,
+            BCC     => BCC,
+            To_All  => To_All);
+      else
+         declare
+            Source : constant String :=
+              Compose_Multipart_Email
+                (Server, From, To, CC, Subject, Message, Attachments);
+         begin
+            Send_Raw_Transaction
+              (Server => Server,
+               From   => From,
+               To     => To,
+               CC     => CC,
+               BCC    => BCC,
+               Source => Source,
+               To_All => To_All,
+               Status => Status);
+         end;
+      end if;
+   end Send;
+
+end SMTP.Client;
