@@ -22,18 +22,20 @@ All vendored packages are taken unmodified from the upstream commits below (with
 
 | Package | Version / Tag | Upstream Repository | Git Commit Hash | License | Local Adjustments |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Static `config/sparktls_config.gpr` with relative `with` paths |
+| `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Static `config/sparktls_config.gpr`; portable optimize switches (`-O3 -gnatn -fno-tree-vrp`) |
 | `sparknacl` (TweetNaCl) | `4.0.1` (`alire-4.0.1`) | https://github.com/rod-chapman/SPARKNaCl.git | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | BSD-3-Clause | Static `config/sparknacl_config.gpr` |
 | `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `05aafe71040c003da74ca07b794c22401e8af292` | BSD-3-Clause | Static `config/sparkx509_config.gpr` |
-| `sparktlscrypto` | `0.0.1` | https://github.com/docandrew/sparktlscrypto.git | `21dc0ba18801e2507fa37fbcf3149fedc81d617a` | BSD-3-Clause | Static `config/sparktlscrypto_config.gpr` with `with` to `sparknacl` |
-| `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr` path |
-| `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr` path |
-| `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static `config/sparkentropy_config.gpr`; `sparkentropy.gpr` as static library |
+| `sparktlscrypto` | `0.0.1` | https://github.com/docandrew/sparktlscrypto.git | `21dc0ba18801e2507fa37fbcf3149fedc81d617a` | BSD-3-Clause | Pure-Ada default (`SPARKTLSCRYPTO_ASM=disabled`) via `src/portable/*__portable.adb` + `package Naming` |
+| `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
+| `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
+| `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |
 | `libkeccak` | `3.0.0` (`v3.0.0`) | https://github.com/damaki/libkeccak.git | `f33be1c8120196d90f600b14d669b11d16149bf9` | BSD-2-Clause / ISC | Static `config/libkeccak_config.gpr`; `-fno-tree-vrp` in optimize switches |
 
 ## Building (Without Alire)
 
 Prerequisites: `gprbuild` and GNAT 16+ (with Ada 2022 support).
+
+The default build is **100% pure Ada** (zero inline assembly, zero x86-only compiler flags) and works identically across **Linux `x86_64`**, **`aarch64`**, and **32-bit ARM (Raspberry Pi OS 32-bit / RPi 2+)**:
 
 ```sh
 # Build the library
@@ -42,6 +44,8 @@ gprbuild -p -j0 -P smtp_client.gpr
 # Build the CLI example (produces bin/send_mail)
 gprbuild -p -j0 -P smtp_examples.gpr
 ```
+
+(To cross-compile, pass `--target=...` to `gprbuild`, e.g. `--target=arm-linux-gnueabihf` or `--target=aarch64-linux-gnu`. Optional x86-64 inline-assembly acceleration in `SPARKTLSCrypto` can be enabled with `-XSPARKTLSCRYPTO_ASM=enabled`.)
 
 If `make` is installed, you can alternatively use `make`, `make lib`, `make examples`, `make test`, `make test-mailtrap`, `make test-mailtrap-tls`, and `make clean`.
 
