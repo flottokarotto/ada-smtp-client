@@ -29,7 +29,7 @@ All vendored packages are taken unmodified from the upstream commits below (with
 | `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |
-| `libkeccak` | `3.0.0` (`v3.0.0`) | https://github.com/damaki/libkeccak.git | `f33be1c8120196d90f600b14d669b11d16149bf9` | BSD-2-Clause / ISC | Static `config/libkeccak_config.gpr`; `-fno-tree-vrp` in optimize switches |
+| `libkeccak` | `3.0.0` (`v3.0.0`) | https://github.com/damaki/libkeccak.git | `f33be1c8120196d90f600b14d669b11d16149bf9` | BSD-3-Clause | Static `config/libkeccak_config.gpr`; `-fno-tree-vrp` in optimize switches |
 
 ## Building (Without Alire)
 
@@ -186,5 +186,5 @@ By default, the Mailtrap test connects to `sandbox.smtp.mailtrap.io:2525` using 
 
 ## License
 
-- **SMTP Client, Examples, and Tests (`src/`, `examples/`, `tests/`):** Licensed under the **BSD Zero Clause License (`0BSD`)** — see [LICENSE](LICENSE). No binary or source attribution is required.
-- **Vendored Third-Party Libraries (`vendor/`):** Remain under their respective upstream permissive licenses (`BSD-3-Clause`, `Apache-2.0`, `BSD-2-Clause / ISC`), each accompanied by its own `LICENSE`/`LICENCE.md` and `NOTICE` file (see the table above and `vendor/VERSIONS.txt`).
+- **SMTP Client, Examples, and Tests (`src/`, `examples/`, `tests/`, `scripts/`):** Licensed under the **BSD Zero Clause License (`0BSD`)** — see [LICENSE](LICENSE). No binary or source attribution is required for this code alone.
+- **Vendored Third-Party Libraries (`vendor/`):** Remain under their respective upstream licenses (`BSD-3-Clause`, `Apache-2.0`, and `Apache-2.0 WITH LLVM-exception` for AdaCore RecordFlux generated units). Compiled binaries link against these dependencies; see [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for the consolidated attribution notices and complete license texts to include with binary distributions (for example, in product documentation or accompanying materials). See also `vendor/VERSIONS.txt`.
