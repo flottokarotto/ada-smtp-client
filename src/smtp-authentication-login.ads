@@ -9,8 +9,12 @@ package SMTP.Authentication.Login is
    --  Create AUTH LOGIN credentials. Neither Username nor Password may
    --  exceed 255 octets.
 
+   overriding function Mechanism (Info : Credential) return String is ("LOGIN");
+
    overriding function Image (Info : Credential) return String;
    --  Returns Base64(Username).
+
+   overriding procedure Clear (Info : in out Credential);
 
 private
 
@@ -22,6 +26,8 @@ private
       Password : Octet_255 := [others => ' '];
       Last_P   : Natural range 0 .. Octet_255'Last := 0;
    end record;
+
+   overriding procedure Finalize (Info : in out Credential);
 
    overriding procedure Before_Send
      (Credential : Login.Credential;

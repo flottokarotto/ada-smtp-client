@@ -17,19 +17,9 @@ package body SMTP.Client is
    --  Validation & Formatting Helpers
    ---------------------------------------------------------------------------
 
-   function Has_Control_Char (S : String) return Boolean is
-   begin
-      for C of S loop
-         if C < ' ' or else C = ASCII.DEL then
-            return True;
-         end if;
-      end loop;
-      return False;
-   end Has_Control_Char;
-
    procedure Validate_Header_Value (Label, Value : String) is
    begin
-      if Has_Control_Char (Value) then
+      if SMTP.Has_Control_Char (Value) then
          raise Constraint_Error
            with Label & " contains forbidden control character";
       end if;
@@ -52,19 +42,65 @@ package body SMTP.Client is
       Email : constant String := Image (Addr, Address);
       Name  : constant String := Image (Addr, SMTP.Name);
    begin
-      if Email'Length = 0 then
-         raise Constraint_Error with "E-mail address cannot be empty";
+      if not SMTP.Is_Valid_Address (Email) then
+         raise Constraint_Error with "Invalid e-mail address: " & Email;
       end if;
-      for C of Email loop
-         if C <= ' ' or else C = ASCII.DEL
-           or else C in '<' | '>' | '(' | ')' | ',' | ';' | '"' | '\'
-         then
-            raise Constraint_Error
-              with "E-mail address contains forbidden character";
-         end if;
-      end loop;
       Validate_Header_Value ("E-mail display name", Name);
    end Validate_Address;
+
+   function Contains_Non_ASCII (S : String) return Boolean is
+   begin
+      for C of S loop
+         if Character'Pos (C) > 16#7E# then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Contains_Non_ASCII;
+
+   function Is_UTF8_Continuation (C : Character) return Boolean is
+     (Character'Pos (C) in 16#80# .. 16#BF#);
+
+   function Encode_RFC2047 (Text : String) return String is
+      Max_Chunk : constant := 45;
+      Buf       : Unbounded_String;
+      Start     : Positive := Text'First;
+      Stop      : Natural;
+      First     : Boolean := True;
+   begin
+      if Text'Length = 0 or else not Contains_Non_ASCII (Text) then
+         return Text;
+      end if;
+
+      while Start <= Text'Last loop
+         Stop := Natural'Min (Text'Last, Start + Max_Chunk - 1);
+         if Stop < Text'Last then
+            while Stop > Start and then Is_UTF8_Continuation (Text (Stop + 1)) loop
+               Stop := Stop - 1;
+            end loop;
+         end if;
+
+         if not First then
+            Append (Buf, ASCII.CR & ASCII.LF & ' ');
+         end if;
+         First := False;
+         Append (Buf, "=?UTF-8?B?" & Base64.Encode (Text (Start .. Stop)) & "?=");
+         Start := Stop + 1;
+      end loop;
+
+      return To_String (Buf);
+   end Encode_RFC2047;
+
+   function Format_Header_Address (Addr : E_Mail_Data) return String is
+      N : constant String := Image (Addr, SMTP.Name);
+      A : constant String := Image (Addr, Address);
+   begin
+      if N'Length > 0 and then Contains_Non_ASCII (N) then
+         return Encode_RFC2047 (N) & " <" & A & ">";
+      else
+         return Image (Addr, Full);
+      end if;
+   end Format_Header_Address;
 
    function Format_Recipient_List (List : Recipients) return String is
       Buf : Unbounded_String;
@@ -73,7 +109,7 @@ package body SMTP.Client is
          if I > List'First then
             Append (Buf, ", ");
          end if;
-         Append (Buf, Image (List (I), Full));
+         Append (Buf, Format_Header_Address (List (I)));
       end loop;
       return To_String (Buf);
    end Format_Recipient_List;
@@ -94,9 +130,150 @@ package body SMTP.Client is
       return D1 & D2 & D3 & D4;
    end Four_Digits;
 
+   function Hex_Byte (B : Natural) return String is
+      Hex : constant array (0 .. 15) of Character := "0123456789ABCDEF";
+   begin
+      return [Hex ((B / 16) mod 16), Hex (B mod 16)];
+   end Hex_Byte;
+
+   function ASCII_Fallback_Filename (Name : String) return String is
+      Buf : Unbounded_String;
+   begin
+      for C of Name loop
+         declare
+            Pos : constant Natural := Character'Pos (C);
+         begin
+            if Pos in 16#20# .. 16#7E# then
+               Append (Buf, C);
+            elsif not Is_UTF8_Continuation (C) then
+               Append (Buf, '_');
+            end if;
+         end;
+      end loop;
+      return To_String (Buf);
+   end ASCII_Fallback_Filename;
+
+   function Encode_RFC2231_Value (S : String) return String is
+      Buf : Unbounded_String;
+   begin
+      for C of S loop
+         if C in 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9'
+               | '!' | '#' | '$' | '&' | '+' | '-' | '.'
+               | '^' | '_' | '`' | '|' | '~'
+         then
+            Append (Buf, C);
+         else
+            Append (Buf, '%' & Hex_Byte (Character'Pos (C)));
+         end if;
+      end loop;
+      return To_String (Buf);
+   end Encode_RFC2231_Value;
+
+   function Needs_Quoted_Printable (Text : String) return Boolean is
+      Line_Bytes : Natural := 0;
+      I          : Natural := Text'First;
+   begin
+      while I <= Text'Last loop
+         declare
+            C : constant Character := Text (I);
+         begin
+            if C = ASCII.CR then
+               if I < Text'Last and then Text (I + 1) = ASCII.LF then
+                  I := I + 1;
+               end if;
+               Line_Bytes := 0;
+            elsif C = ASCII.LF then
+               Line_Bytes := 0;
+            elsif Character'Pos (C) > 16#7E#
+              or else (Character'Pos (C) < 16#20# and then C /= ASCII.HT)
+            then
+               return True;
+            else
+               Line_Bytes := Line_Bytes + 1;
+               if Line_Bytes > 998 then
+                  return True;
+               end if;
+            end if;
+         end;
+         I := I + 1;
+      end loop;
+      return False;
+   end Needs_Quoted_Printable;
+
+   function Encode_Quoted_Printable (Text : String) return String is
+      Out_Buf : Unbounded_String;
+      Col     : Natural := 0;
+      I       : Natural := Text'First;
+
+      procedure Emit_Token (Tok : String) is
+      begin
+         if Col + Tok'Length > 75 then
+            Append (Out_Buf, '=' & ASCII.CR & ASCII.LF);
+            Col := 0;
+         end if;
+         Append (Out_Buf, Tok);
+         Col := Col + Tok'Length;
+      end Emit_Token;
+
+      function Is_EOL_At (Pos : Positive) return Boolean is
+        (Pos > Text'Last
+         or else Text (Pos) = ASCII.CR
+         or else Text (Pos) = ASCII.LF);
+   begin
+      while I <= Text'Last loop
+         declare
+            C : constant Character := Text (I);
+         begin
+            if C = ASCII.CR then
+               if I < Text'Last and then Text (I + 1) = ASCII.LF then
+                  I := I + 1;
+               end if;
+               Append (Out_Buf, ASCII.CR & ASCII.LF);
+               Col := 0;
+            elsif C = ASCII.LF then
+               Append (Out_Buf, ASCII.CR & ASCII.LF);
+               Col := 0;
+            elsif C = ' ' or else C = ASCII.HT then
+               if Is_EOL_At (I + 1) then
+                  Emit_Token ('=' & Hex_Byte (Character'Pos (C)));
+               else
+                  Emit_Token ([C]);
+               end if;
+            elsif C = '='
+              or else Character'Pos (C) < 16#20#
+              or else Character'Pos (C) >= 16#7F#
+            then
+               Emit_Token ('=' & Hex_Byte (Character'Pos (C)));
+            else
+               Emit_Token ([C]);
+            end if;
+         end;
+         I := I + 1;
+      end loop;
+      return To_String (Out_Buf);
+   end Encode_Quoted_Printable;
+
    function Format_RFC5322_Date return String is
       use Ada.Calendar;
       use Ada.Calendar.Formatting;
+
+      function UTC_Day_Of_Week
+        (Year  : Year_Number;
+         Month : Month_Number;
+         Day   : Day_Number) return Day_Name
+      is
+         Offsets : constant array (Month_Number) of Natural :=
+           [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+         YY      : constant Integer :=
+           Integer (Year) - (if Month < 3 then 1 else 0);
+         W       : constant Integer :=
+           (YY + YY / 4 - YY / 100 + YY / 400
+            + Offsets (Month) + Integer (Day)) mod 7;
+         Map     : constant array (0 .. 6) of Day_Name :=
+           [Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday];
+      begin
+         return Map (W);
+      end UTC_Day_Of_Week;
 
       Now : constant Time := Clock;
       Y   : Year_Number;
@@ -123,7 +300,7 @@ package body SMTP.Client is
          9  => "Sep", 10 => "Oct", 11 => "Nov", 12 => "Dec"];
    begin
       Split (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);
-      Dow := Day_Of_Week (Now);
+      Dow := UTC_Day_Of_Week (Y, Mo, D);
       return
         Day_Names (Dow) & ", " &
         Two_Digits (Natural (D)) & " " &
@@ -276,6 +453,75 @@ package body SMTP.Client is
       return False;
    end Has_Capability;
 
+   function Has_Auth_Mechanism (EHLO_Text, Mech : String) return Boolean is
+      Upper_Text : constant String := Ada.Characters.Handling.To_Upper (EHLO_Text);
+      Upper_Mech : constant String := Ada.Characters.Handling.To_Upper (Mech);
+      Pos        : Natural := Upper_Text'First;
+      Line_End   : Natural;
+   begin
+      while Pos <= Upper_Text'Last loop
+         Line_End := Ada.Strings.Fixed.Index (Upper_Text (Pos .. Upper_Text'Last), [ASCII.LF]);
+         if Line_End = 0 then
+            Line_End := Upper_Text'Last;
+         else
+            Line_End := Line_End - 1;
+         end if;
+
+         declare
+            Raw_Line : constant String :=
+              Ada.Strings.Fixed.Trim (Upper_Text (Pos .. Line_End), Ada.Strings.Both);
+            Args_Start : Natural := 0;
+         begin
+            if Raw_Line'Length >= 5
+              and then Raw_Line (Raw_Line'First .. Raw_Line'First + 3) = "AUTH"
+              and then Raw_Line (Raw_Line'First + 4) in ' ' | ASCII.HT | '='
+            then
+               Args_Start := Raw_Line'First + 5;
+               while Args_Start <= Raw_Line'Last loop
+                  while Args_Start <= Raw_Line'Last
+                    and then Raw_Line (Args_Start) in ' ' | ASCII.HT
+                  loop
+                     Args_Start := Args_Start + 1;
+                  end loop;
+                  exit when Args_Start > Raw_Line'Last;
+
+                  declare
+                     Tok_End : Natural := Args_Start;
+                  begin
+                     while Tok_End < Raw_Line'Last
+                       and then Raw_Line (Tok_End + 1) not in ' ' | ASCII.HT
+                     loop
+                        Tok_End := Tok_End + 1;
+                     end loop;
+
+                     if Raw_Line (Args_Start .. Tok_End) = Upper_Mech then
+                        return True;
+                     end if;
+
+                     Args_Start := Tok_End + 1;
+                  end;
+               end loop;
+            end if;
+         end;
+
+         exit when Line_End >= Upper_Text'Last;
+         Pos := Line_End + 2;
+      end loop;
+
+      return False;
+   end Has_Auth_Mechanism;
+
+   function Canonical_Address (Addr_Str : String) return String is
+      At_Pos : constant Natural := Ada.Strings.Fixed.Index (Addr_Str, "@");
+   begin
+      if At_Pos = 0 or else At_Pos >= Addr_Str'Last then
+         return Addr_Str;
+      end if;
+      return
+        Addr_Str (Addr_Str'First .. At_Pos) &
+        Ada.Characters.Handling.To_Lower (Addr_Str (At_Pos + 1 .. Addr_Str'Last));
+   end Canonical_Address;
+
    ---------------------------------------------------------------------------
    --  RFC 5321 Section 4.5.2 Dot-Stuffing + CRLF Normalization
    ---------------------------------------------------------------------------
@@ -389,25 +635,35 @@ package body SMTP.Client is
          then Client_Domain (Server)
          else "localhost");
       Accepted_Count : Natural := 0;
+      Seen_RCPTs     : Unbounded_String := To_Unbounded_String ([ASCII.LF]);
 
       procedure Do_RCPT (List : Recipients; Aborted : out Boolean) is
       begin
          Aborted := False;
          for R of List loop
-            Transport.Send_Line (Conn, "RCPT TO:<" & Image (R, Address) & ">");
-            Read_Server_Reply (Conn, Reply);
+            declare
+               Addr_Str : constant String := Image (R, Address);
+               Key      : constant String :=
+                 ASCII.LF & Canonical_Address (Addr_Str) & ASCII.LF;
+            begin
+               if Ada.Strings.Fixed.Index (To_String (Seen_RCPTs), Key) = 0 then
+                  Append (Seen_RCPTs, Canonical_Address (Addr_Str) & ASCII.LF);
+                  Transport.Send_Line (Conn, "RCPT TO:<" & Addr_Str & ">");
+                  Read_Server_Reply (Conn, Reply);
 
-            if Status_Code (SMTP.Status (Reply)) in 250 .. 251 then
-               Accepted_Count := Accepted_Count + 1;
-            else
-               if To_All then
-                  Add (Reply, Status);
-                  Aborted := True;
-                  return;
-               else
-                  Add_Warning (Status, Image (R, Address) & ": " & Image (Reply));
+                  if Status_Code (SMTP.Status (Reply)) in 250 .. 251 then
+                     Accepted_Count := Accepted_Count + 1;
+                  else
+                     if To_All then
+                        Add (Reply, Status);
+                        Aborted := True;
+                        return;
+                     else
+                        Add_Warning (Status, Addr_Str & ": " & Image (Reply));
+                     end if;
+                  end if;
                end if;
-            end if;
+            end;
          end loop;
       end Do_RCPT;
 
@@ -429,6 +685,15 @@ package body SMTP.Client is
 
       if To'Length = 0 and then CC'Length = 0 and then BCC'Length = 0 then
          raise Constraint_Error with "At least one recipient (To, CC, or BCC) is required";
+      end if;
+
+      if Credential (Server) /= null
+        and then Security (Server) = No
+        and then not Allow_Insecure_Auth (Server)
+      then
+         raise Server_Error
+           with "Refusing to send authentication credentials over unencrypted connection "
+                & "(use STARTTLS/TLS or Allow_Insecure_Auth => True)";
       end if;
 
       Transport.Connect (Conn, Server);
@@ -491,8 +756,19 @@ package body SMTP.Client is
       --  4. Authentication (if configured)
       if Credential (Server) /= null then
          declare
+            Mech        : constant String :=
+              Authentication.Mechanism (Credential (Server).all);
             Auth_Status : SMTP.Status;
          begin
+            if Mech'Length > 0
+              and then not Has_Auth_Mechanism (To_String (EHLO_Text), Mech)
+            then
+               Safe_Quit (Conn);
+               Transport.Close (Conn);
+               raise Server_Error
+                 with "SMTP server does not advertise AUTH " & Mech;
+            end if;
+
             Authentication.Before_Send (Credential (Server).all, Conn, Auth_Status);
             if not Is_Ok (Auth_Status) then
                Status := Auth_Status;
@@ -598,14 +874,14 @@ package body SMTP.Client is
       Validate_Domain (Domain);
 
       Append (Hdr, "Date: " & Format_RFC5322_Date & ASCII.CR & ASCII.LF);
-      Append (Hdr, "From: " & Image (From, Full) & ASCII.CR & ASCII.LF);
+      Append (Hdr, "From: " & Format_Header_Address (From) & ASCII.CR & ASCII.LF);
       if To'Length > 0 then
          Append (Hdr, "To: " & Format_Recipient_List (To) & ASCII.CR & ASCII.LF);
       end if;
       if CC'Length > 0 then
          Append (Hdr, "Cc: " & Format_Recipient_List (CC) & ASCII.CR & ASCII.LF);
       end if;
-      Append (Hdr, "Subject: " & Subject & ASCII.CR & ASCII.LF);
+      Append (Hdr, "Subject: " & Encode_RFC2047 (Subject) & ASCII.CR & ASCII.LF);
       Append
         (Hdr,
          "Message-ID: <" & Make_Unique_Token & "@" & Domain & ">" &
@@ -625,9 +901,15 @@ package body SMTP.Client is
       Msg : Unbounded_String := Compose_Headers (Server, From, To, CC, Subject);
    begin
       Append (Msg, "Content-Type: text/plain; charset=UTF-8" & ASCII.CR & ASCII.LF);
-      Append (Msg, "Content-Transfer-Encoding: 8bit" & ASCII.CR & ASCII.LF);
-      Append (Msg, ASCII.CR & ASCII.LF);
-      Append (Msg, Body_Text);
+      if Needs_Quoted_Printable (Body_Text) then
+         Append (Msg, "Content-Transfer-Encoding: quoted-printable" & ASCII.CR & ASCII.LF);
+         Append (Msg, ASCII.CR & ASCII.LF);
+         Append (Msg, Encode_Quoted_Printable (Body_Text));
+      else
+         Append (Msg, "Content-Transfer-Encoding: 7bit" & ASCII.CR & ASCII.LF);
+         Append (Msg, ASCII.CR & ASCII.LF);
+         Append (Msg, Body_Text);
+      end if;
       return To_String (Msg);
    end Compose_Plain_Email;
 
@@ -694,27 +976,51 @@ package body SMTP.Client is
          --  Text part
          Append (Msg, "--" & Boundary & ASCII.CR & ASCII.LF);
          Append (Msg, "Content-Type: text/plain; charset=UTF-8" & ASCII.CR & ASCII.LF);
-         Append (Msg, "Content-Transfer-Encoding: 8bit" & ASCII.CR & ASCII.LF);
-         Append (Msg, ASCII.CR & ASCII.LF);
-         Append (Msg, Body_Text);
+         if Needs_Quoted_Printable (Body_Text) then
+            Append (Msg, "Content-Transfer-Encoding: quoted-printable" & ASCII.CR & ASCII.LF);
+            Append (Msg, ASCII.CR & ASCII.LF);
+            Append (Msg, Encode_Quoted_Printable (Body_Text));
+         else
+            Append (Msg, "Content-Transfer-Encoding: 7bit" & ASCII.CR & ASCII.LF);
+            Append (Msg, ASCII.CR & ASCII.LF);
+            Append (Msg, Body_Text);
+         end if;
          Append (Msg, ASCII.CR & ASCII.LF);
 
          --  Attachment parts
          for I in Parts'Range loop
             declare
-               Esc_Name : constant String :=
-                 Escape_Quotes (To_String (Parts (I).Filename));
+               Raw_Part_Name : constant String := To_String (Parts (I).Filename);
+               Esc_Name      : constant String :=
+                 Escape_Quotes (ASCII_Fallback_Filename (Raw_Part_Name));
+               Non_ASCII     : constant Boolean := Contains_Non_ASCII (Raw_Part_Name);
+               Enc_2231      : constant String :=
+                 (if Non_ASCII then Encode_RFC2231_Value (Raw_Part_Name) else "");
             begin
                Append (Msg, "--" & Boundary & ASCII.CR & ASCII.LF);
-               Append
-                 (Msg,
-                  "Content-Type: application/octet-stream; name=""" &
-                  Esc_Name & """" & ASCII.CR & ASCII.LF);
+               if Non_ASCII then
+                  Append
+                    (Msg,
+                     "Content-Type: application/octet-stream; name*=UTF-8''" &
+                     Enc_2231 & "; name=""" & Esc_Name & """" & ASCII.CR & ASCII.LF);
+               else
+                  Append
+                    (Msg,
+                     "Content-Type: application/octet-stream; name=""" &
+                     Esc_Name & """" & ASCII.CR & ASCII.LF);
+               end if;
                Append (Msg, "Content-Transfer-Encoding: base64" & ASCII.CR & ASCII.LF);
-               Append
-                 (Msg,
-                  "Content-Disposition: attachment; filename=""" &
-                  Esc_Name & """" & ASCII.CR & ASCII.LF);
+               if Non_ASCII then
+                  Append
+                    (Msg,
+                     "Content-Disposition: attachment; filename*=UTF-8''" &
+                     Enc_2231 & "; filename=""" & Esc_Name & """" & ASCII.CR & ASCII.LF);
+               else
+                  Append
+                    (Msg,
+                     "Content-Disposition: attachment; filename=""" &
+                     Esc_Name & """" & ASCII.CR & ASCII.LF);
+               end if;
                Append (Msg, ASCII.CR & ASCII.LF);
                Append (Msg, To_String (Parts (I).B64_Data));
                Append (Msg, ASCII.CR & ASCII.LF);

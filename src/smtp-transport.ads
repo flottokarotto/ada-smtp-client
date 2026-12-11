@@ -58,6 +58,7 @@ package SMTP.Transport is
 private
 
    type Client_Session_Access is access SPARKTLS.Client_Session;
+   type Handshake_Pool_Access is access SPARKTLS.Handshake_Pool;
    type Trust_Store_Access is access SPARKTLS.Trust_Store;
 
    Plain_Buf_Capacity : constant := 32768;
@@ -67,6 +68,7 @@ private
       TLS_Active   : Boolean := False;
       Sock         : GNAT.Sockets.Socket_Type := GNAT.Sockets.No_Socket;
       TLS_Sess     : Client_Session_Access := null;
+      TLS_Pool     : Handshake_Pool_Access := null;
       Custom_Roots : Trust_Store_Access := null;
       Plain_Buf    : String (1 .. Plain_Buf_Capacity) := [others => ' '];
       Plain_Pos    : Natural := 1;

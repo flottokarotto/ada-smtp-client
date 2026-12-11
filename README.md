@@ -79,6 +79,8 @@ with "path/to/smtp_client.gpr";
 
 ### Example: Sending an Email over STARTTLS with `AUTH PLAIN`
 
+`SMTP.Client.Initialize` defaults to `Security => SMTP.STARTTLS` (auto-selecting port `587` when `Port => 0`, `465` for `TLS`, `25` for `No`) and verifies server certificates against the OS trust store. Sending credentials with `Security => SMTP.No` is rejected with `Server_Error` unless `Allow_Insecure_Auth => True` is explicitly passed.
+
 ```ada
 with Ada.Text_IO;
 with SMTP;
@@ -94,8 +96,6 @@ procedure Example_Send is
    Server : constant SMTP.Receiver :=
      SMTP.Client.Initialize
        (Server_Name => "smtp.example.com",
-        Port        => 587,
-        Security    => SMTP.STARTTLS,
         Credential  => Auth'Access);
 
    Status : SMTP.Status;
@@ -117,6 +117,16 @@ begin
    end if;
 end Example_Send;
 ```
+
+### Error Handling
+
+| Failure Category | Behavior |
+| :--- | :--- |
+| Caller validation errors (malformed address/domain, control chars, unreadable file, invalid Base64, empty recipients) | Raises `Constraint_Error` before opening any network connection |
+| Transport, DNS, connect/read timeout, TLS handshake/verification, missing `STARTTLS`/`AUTH` capability, or disallowed plaintext auth | Raises `Server_Error` |
+| Server-side SMTP rejections (`4xx` / `5xx` on greeting, `AUTH`, `MAIL FROM`, `RCPT TO`, `DATA`) | Returned via `Status` (`not SMTP.Is_Ok (Status)`), or in `SMTP.Warnings (Status)` when `To_All => False` |
+
+Non-ASCII `Subject` and display names are automatically RFC 2047 encoded (`UTF-8`), non-ASCII attachment filenames emit RFC 2231 `filename*=UTF-8''...` alongside an ASCII `filename="..."` fallback, and message bodies with non-ASCII bytes or lines exceeding 998 bytes are automatically `quoted-printable` encoded (`7bit` otherwise).
 
 ### Example with Attachments and CC/BCC
 

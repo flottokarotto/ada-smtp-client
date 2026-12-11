@@ -8,7 +8,7 @@ package body SMTP is
    function Trim (S : String) return String is
      (Ada.Strings.Fixed.Trim (S, Ada.Strings.Both));
 
-   function Has_Forbidden_Control (S : String) return Boolean is
+   function Has_Control_Char (S : String) return Boolean is
    begin
       for C of S loop
          if C < ' ' or else C = ASCII.DEL then
@@ -16,7 +16,7 @@ package body SMTP is
          end if;
       end loop;
       return False;
-   end Has_Forbidden_Control;
+   end Has_Control_Char;
 
    function Is_Valid_Address (S : String) return Boolean is
       At_Count : Natural := 0;
@@ -100,15 +100,16 @@ package body SMTP is
    ----------------
 
    function Initialize
-     (Server_Name        : String;
-      Port               : Natural := Default_SMTP_Port;
-      Security           : Secure_Connection := No;
-      Family             : Family_Type := Family_Unspec;
-      Credential         : access constant Authentication.Credential'Class := null;
-      Timeout            : Duration := 30.0;
-      CA_File            : String := "";
-      Verify_Certificate : Boolean := True;
-      Client_Domain      : String := "")
+     (Server_Name         : String;
+      Port                : Natural := 0;
+      Security            : Secure_Connection := STARTTLS;
+      Family              : Family_Type := Family_Unspec;
+      Credential          : access constant Authentication.Credential'Class := null;
+      Timeout             : Duration := 30.0;
+      CA_File             : String := "";
+      Verify_Certificate  : Boolean := True;
+      Client_Domain       : String := "";
+      Allow_Insecure_Auth : Boolean := False)
       return Receiver
    is
       Effective_Port : Natural := Port;
@@ -126,15 +127,16 @@ package body SMTP is
       end if;
 
       return
-        (Family             => Family,
-         Name               => To_Unbounded_String (Server_Name),
-         Port               => Effective_Port,
-         Security           => Security,
-         Auth               => Credential,
-         Timeout            => Timeout,
-         CA_File            => To_Unbounded_String (CA_File),
-         Verify_Certificate => Verify_Certificate,
-         Client_Domain      => To_Unbounded_String (Client_Domain));
+        (Family              => Family,
+         Name                => To_Unbounded_String (Server_Name),
+         Port                => Effective_Port,
+         Security            => Security,
+         Auth                => Credential,
+         Timeout             => Timeout,
+         CA_File             => To_Unbounded_String (CA_File),
+         Verify_Certificate  => Verify_Certificate,
+         Client_Domain       => To_Unbounded_String (Client_Domain),
+         Allow_Insecure_Auth => Allow_Insecure_Auth);
    end Initialize;
 
    -----------
@@ -193,7 +195,12 @@ package body SMTP is
    -------------
 
    function Message (R : Reply_Code) return String is
-     (Image (R) & ' ' & Name (R));
+   begin
+      return Image (R) & ' ' & Name (R);
+   exception
+      when Reply_Code_Error =>
+         return Image (R) & " Unknown SMTP reply code";
+   end Message;
 
    -----------
    -- Is_Ok --
@@ -272,7 +279,7 @@ package body SMTP is
       if not Is_Valid_Address (Clean_Addr) then
          raise Constraint_Error with "Invalid e-mail address: " & Clean_Addr;
       end if;
-      if Has_Forbidden_Control (Clean_Name) then
+      if Has_Control_Char (Clean_Name) then
          raise Constraint_Error with "E-mail display name contains forbidden control character";
       end if;
       return
@@ -294,7 +301,7 @@ package body SMTP is
       if S'Length = 0 then
          raise Constraint_Error with "Empty e-mail address";
       end if;
-      if Has_Forbidden_Control (S) then
+      if Has_Control_Char (S) then
          raise Constraint_Error with "E-mail contains forbidden control character";
       end if;
 

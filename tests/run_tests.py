@@ -4,6 +4,7 @@
 import argparse
 import base64
 import email
+from email import policy
 import os
 import shlex
 import socket
@@ -98,11 +99,13 @@ def generate_certs(tmp: Path):
 class MockSMTPServer:
     """Minimal RFC 5321 / 3207 / 4954 SMTP test server with TLS 1.2/1.3 support."""
 
-    def __init__(self, ssl_ctx=None, implicit_tls=False, advertise_starttls=False, expected_auth=None):
+    def __init__(self, ssl_ctx=None, implicit_tls=False, advertise_starttls=False,
+                 expected_auth=None, auth_mechs=("PLAIN", "LOGIN")):
         self.ssl_ctx = ssl_ctx
         self.implicit_tls = implicit_tls
         self.advertise_starttls = advertise_starttls
         self.expected_auth = expected_auth  # tuple (mech, user, password)
+        self.auth_mechs = auth_mechs
         self.sessions = []
         self._stop = threading.Event()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -178,7 +181,8 @@ class MockSMTPServer:
                         caps = ["250-localhost greets you"]
                         if self.advertise_starttls and record["tls_version"] is None:
                             caps.append("250-STARTTLS")
-                        caps.append("250-AUTH PLAIN LOGIN")
+                        if self.auth_mechs:
+                            caps.append("250-AUTH " + " ".join(self.auth_mechs))
                         caps.append("250 OK")
                         for c in caps:
                             self._sendline(sock, c)
@@ -305,7 +309,7 @@ def main():
         print(f"Missing {TEST_BIN}. Build with gprbuild -P smtp_tests.gpr", file=sys.stderr)
         return 1
 
-    print("[1/8] Running unit tests...")
+    print("[1/10] Running unit tests...")
     out = run_client("--unit")
     print("  ", out.strip())
 
@@ -321,7 +325,7 @@ def main():
         msg_file.write_text("Body from Message_File!\nSecond line.\n", encoding="utf-8")
 
         # 2. Plain SMTP + BCC + Dot-stuffing
-        print("[2/8] Testing Plain SMTP + BCC + Dot-stuffing...")
+        print("[2/10] Testing Plain SMTP + BCC + Dot-stuffing...")
         srv = MockSMTPServer()
         srv.start()
         try:
@@ -336,7 +340,7 @@ def main():
         assert "\r\n.dotline\r\n..twodots\r\n.\r\nLast line" in s["raw_data"], s["raw_data"]
 
         # 3. STARTTLS (TLS 1.3) + AUTH PLAIN
-        print("[3/8] Testing STARTTLS (TLS 1.3) + AUTH PLAIN...")
+        print("[3/10] Testing STARTTLS (TLS 1.3) + AUTH PLAIN...")
         ctx13 = make_ssl_context(srv_crt, srv_key, ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3)
         srv = MockSMTPServer(ssl_ctx=ctx13, advertise_starttls=True, expected_auth=("PLAIN", "testuser", "s3cr3t!"))
         srv.start()
@@ -351,7 +355,7 @@ def main():
         assert "Encrypted via SPARKTLS!" in s["raw_data"]
 
         # 4. STARTTLS (TLS 1.2) + AUTH LOGIN
-        print("[4/8] Testing STARTTLS (TLS 1.2) + AUTH LOGIN...")
+        print("[4/10] Testing STARTTLS (TLS 1.2) + AUTH LOGIN...")
         ctx12 = make_ssl_context(srv_crt, srv_key, ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2)
         srv = MockSMTPServer(ssl_ctx=ctx12, advertise_starttls=True, expected_auth=("LOGIN", "loginuser", "loginpass!"))
         srv.start()
@@ -365,7 +369,7 @@ def main():
         assert s["auth_mech"] == "LOGIN" and s["auth_user"] == "loginuser" and s["auth_pass"] == "loginpass!"
 
         # 5. Implicit TLS (SMTPS) + File & Base64_Data attachments
-        print("[5/8] Testing implicit TLS (SMTPS, TLS 1.3) + MIME attachments...")
+        print("[5/10] Testing implicit TLS (SMTPS, TLS 1.3) + MIME attachments...")
         srv = MockSMTPServer(ssl_ctx=ctx13, implicit_tls=True)
         srv.start()
         try:
@@ -384,7 +388,7 @@ def main():
         assert parts[2].get_payload(decode=True) == b"Inline-Data-123"
 
         # 6. Message_File & Raw Source overloads over STARTTLS
-        print("[6/8] Testing Message_File and Raw Source overloads...")
+        print("[6/10] Testing Message_File and Raw Source overloads...")
         srv = MockSMTPServer(ssl_ctx=ctx13, advertise_starttls=True)
         srv.start()
         try:
@@ -396,7 +400,7 @@ def main():
         assert "Pre-composed body." in srv.sessions[1]["raw_data"]
 
         # 7. Partial recipient handling (To_All => True vs False)
-        print("[7/8] Testing To_All => True / False recipient handling...")
+        print("[7/10] Testing To_All => True / False recipient handling...")
         srv = MockSMTPServer()
         srv.start()
         try:
@@ -409,7 +413,7 @@ def main():
         assert "Partial delivery OK" in srv.sessions[1]["raw_data"]
 
         # 8. Certificate verification rejection & Verify_Certificate => False
-        print("[8/8] Testing untrusted CA rejection and Verify_Certificate => False...")
+        print("[8/10] Testing untrusted CA rejection and Verify_Certificate => False...")
         srv = MockSMTPServer(ssl_ctx=ctx13, implicit_tls=True)
         srv.start()
         try:
@@ -418,6 +422,56 @@ def main():
         finally:
             srv.stop()
         assert srv.sessions[-1]["raw_data"] is not None
+
+        # 9. Auth policy (reject plaintext without opt-in, accept opt-in, EHLO AUTH check)
+        print("[9/10] Testing AUTH plaintext policy and EHLO AUTH capability checks...")
+        srv = MockSMTPServer(ssl_ctx=ctx13, advertise_starttls=True,
+                             expected_auth=("PLAIN", "testuser", "s3cr3t!"),
+                             auth_mechs=("LOGIN",))
+        srv.start()
+        try:
+            run_client("auth_reject_plaintext", "localhost", str(srv.port))
+            assert len(srv.sessions) == 0, "Plaintext AUTH must abort before TCP connect"
+            run_client("auth_missing_cap", "localhost", str(srv.port), str(ca_crt))
+            assert srv.sessions[-1]["auth_mech"] is None, "Must not send AUTH PLAIN if server lacks PLAIN"
+        finally:
+            srv.stop()
+
+        srv = MockSMTPServer(expected_auth=("PLAIN", "testuser", "s3cr3t!"))
+        srv.start()
+        try:
+            run_client("auth_allow_plaintext", "localhost", str(srv.port))
+        finally:
+            srv.stop()
+        assert srv.sessions[-1]["auth_mech"] == "PLAIN" and srv.sessions[-1]["raw_data"] is not None
+
+        # 10. Non-ASCII RFC 2047/2231, Quoted-Printable 998-byte wrap, and RCPT deduplication
+        print("[10/10] Testing RFC 2047/2231 UTF-8, QP line wrapping, and RCPT deduplication...")
+        srv = MockSMTPServer()
+        srv.start()
+        try:
+            run_client("utf8_wrap_dedup", "localhost", str(srv.port))
+        finally:
+            srv.stop()
+        s = srv.sessions[0]
+        assert s["rcpt_to"] == ["<alice@example.com>", "<bob@example.org>", "<bcc@example.net>"], s["rcpt_to"]
+        for wire_line in s["raw_data"].split("\r\n"):
+            assert len(wire_line.encode("utf-8")) <= 998, f"Line exceeded 998 bytes: {len(wire_line)}"
+
+        parsed = email.message_from_string(s["raw_data"], policy=policy.default)
+        assert str(parsed["Subject"]) == "Prüfung: Umlaute äöüß und langes Betreff-Encoding über 45 Bytes", parsed["Subject"]
+        assert "Jörg Grüße" in str(parsed["From"]), parsed["From"]
+        assert "alice@example.com" in parsed["To"] and "alice@Example.COM" in parsed["To"]
+        assert "bcc@example.net" not in parsed["To"] and "bcc@example.net" not in (parsed["Cc"] or "")
+
+        parts = parsed.get_payload()
+        assert len(parts) == 2
+        assert parts[0]["Content-Transfer-Encoding"].lower() == "quoted-printable"
+        expected_body = "Grüße mit Umlauten äöüß = 100% und langer Zeile:\r\n" + ("x" * 1200)
+        assert parts[0].get_payload(decode=True).decode("utf-8") == expected_body
+        att_fname = parts[1].get_filename()
+        assert att_fname == 'Übersicht "2026".txt', repr(att_fname)
+        assert parts[1].get_payload(decode=True) == b"test-data"
 
     print("All SMTP + SPARKTLS unit and integration tests passed!")
     return 0

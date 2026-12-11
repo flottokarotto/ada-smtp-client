@@ -6,11 +6,13 @@ with Ada.Directories;
 with Ada.Exceptions;
 with Ada.Streams;
 with Ada.Unchecked_Deallocation;
+with GNAT.Semaphores;
 with SPARKNaCl;
 with SPARKTLS.Client;
 with SPARKTLS.Initialize;
 with SPARKTLS.RBG;
 with SPARKTLS.System_Roots;
+with System;
 with X509;
 
 package body SMTP.Transport is
@@ -18,60 +20,63 @@ package body SMTP.Transport is
    use type SPARKNaCl.N32;
    use type SPARKTLS.Connection_State;
    use type GNAT.Sockets.Family_Type;
+   use type GNAT.Sockets.Selector_Status;
    use type GNAT.Sockets.Socket_Type;
    use type Ada.Streams.Stream_Element_Offset;
 
    procedure Free_Session is new Ada.Unchecked_Deallocation
      (SPARKTLS.Client_Session, Client_Session_Access);
 
+   procedure Free_Pool is new Ada.Unchecked_Deallocation
+     (SPARKTLS.Handshake_Pool, Handshake_Pool_Access);
+
    procedure Free_Trust_Store is new Ada.Unchecked_Deallocation
      (SPARKTLS.Trust_Store, Trust_Store_Access);
 
    ---------------------------------------------------------------------------
-   --  Library-level SPARKTLS state (BSS storage, thread-safe access)
+   --  Library-level SPARKTLS initialization (file I/O runs outside any
+   --  protected body; each connection owns its own Handshake_Pool for TLS)
    ---------------------------------------------------------------------------
 
-   Handshakes         : SPARKTLS.Handshake_Pool (Size => 8);
    System_Roots_Cache : aliased SPARKTLS.Trust_Store;
 
-   protected Runtime_State is
-      procedure Ensure_TLS_Initialized (OK : out Boolean);
-      procedure Ensure_System_Roots (OK : out Boolean);
-      procedure Configure_Session
-        (Cfg  : SPARKTLS.Config;
-         Sess : out SPARKTLS.Client_Session);
-      procedure Advance_Session
-        (Sess   : in out SPARKTLS.Client_Session;
-         Result : out SPARKTLS.Action);
-      procedure Drop_Session (Sess : in out SPARKTLS.Client_Session);
-   private
-      TLS_Init_Done   : Boolean := False;
-      TLS_Init_OK     : Boolean := False;
-      Roots_Init_Done : Boolean := False;
-      Roots_Init_OK   : Boolean := False;
-   end Runtime_State;
+   Init_Lock : GNAT.Semaphores.Binary_Semaphore
+     (Initially_Available => True, Ceiling => System.Default_Priority);
 
-   protected body Runtime_State is
+   TLS_Init_Done   : Boolean := False;
+   TLS_Init_OK     : Boolean := False;
+   Roots_Init_Done : Boolean := False;
+   Roots_Init_OK   : Boolean := False;
 
-      procedure Ensure_TLS_Initialized (OK : out Boolean) is
+   procedure Ensure_TLS_Initialized (OK : out Boolean) is
+   begin
+      Init_Lock.Seize;
       begin
          if not TLS_Init_Done then
             SPARKTLS.Initialize (TLS_Init_OK, Mode => SPARKTLS.Non_FIPS);
             TLS_Init_Done := True;
          end if;
          OK := TLS_Init_OK;
-      end Ensure_TLS_Initialized;
+      exception
+         when others =>
+            Init_Lock.Release;
+            raise;
+      end;
+      Init_Lock.Release;
+   end Ensure_TLS_Initialized;
 
-      procedure Ensure_System_Roots (OK : out Boolean) is
-         Loaded : Natural := 0;
+   procedure Ensure_System_Roots (OK : out Boolean) is
+      Loaded : Natural := 0;
 
-         procedure Try_Bundle (Path : String) is
-         begin
-            if not Roots_Init_OK and then Ada.Directories.Exists (Path) then
-               SPARKTLS.System_Roots.Load_Bundle
-                 (System_Roots_Cache, Path, Loaded, Roots_Init_OK);
-            end if;
-         end Try_Bundle;
+      procedure Try_Bundle (Path : String) is
+      begin
+         if not Roots_Init_OK and then Ada.Directories.Exists (Path) then
+            SPARKTLS.System_Roots.Load_Bundle
+              (System_Roots_Cache, Path, Loaded, Roots_Init_OK);
+         end if;
+      end Try_Bundle;
+   begin
+      Init_Lock.Seize;
       begin
          if not Roots_Init_Done then
             Roots_Init_OK := False;
@@ -81,30 +86,13 @@ package body SMTP.Transport is
             Roots_Init_Done := True;
          end if;
          OK := Roots_Init_OK;
-      end Ensure_System_Roots;
-
-      procedure Configure_Session
-        (Cfg  : SPARKTLS.Config;
-         Sess : out SPARKTLS.Client_Session)
-      is
-      begin
-         Sess := SPARKTLS.Client.Configure (Cfg, Handshakes);
-      end Configure_Session;
-
-      procedure Advance_Session
-        (Sess   : in out SPARKTLS.Client_Session;
-         Result : out SPARKTLS.Action)
-      is
-      begin
-         SPARKTLS.Client.Advance (Sess, Handshakes, Result);
-      end Advance_Session;
-
-      procedure Drop_Session (Sess : in out SPARKTLS.Client_Session) is
-      begin
-         SPARKTLS.Drop (Sess, Handshakes);
-      end Drop_Session;
-
-   end Runtime_State;
+      exception
+         when others =>
+            Init_Lock.Release;
+            raise;
+      end;
+      Init_Lock.Release;
+   end Ensure_System_Roots;
 
    ---------------------------------------------------------------------------
    --  UTC clock callback for X.509 certificate validity checking
@@ -332,7 +320,7 @@ package body SMTP.Transport is
                   end if;
                end if;
 
-               Runtime_State.Advance_Session (Conn.TLS_Sess.all, Res);
+               SPARKTLS.Client.Advance (Conn.TLS_Sess.all, Conn.TLS_Pool.all, Res);
 
                case Res is
                   when SPARKTLS.Plaintext_Ready =>
@@ -453,7 +441,26 @@ package body SMTP.Transport is
          end if;
 
          begin
-            GNAT.Sockets.Connect_Socket (Socket => S, Server => Addr);
+            if Timeout > 0.0 and then Timeout < Forever then
+               declare
+                  Conn_Status : GNAT.Sockets.Selector_Status;
+               begin
+                  GNAT.Sockets.Connect_Socket
+                    (Socket   => S,
+                     Server   => Addr,
+                     Timeout  => Timeout,
+                     Selector => null,
+                     Status   => Conn_Status);
+                  if Conn_Status /= GNAT.Sockets.Completed then
+                     raise GNAT.Sockets.Socket_Error
+                       with (if Conn_Status = GNAT.Sockets.Expired
+                             then "Connection timed out"
+                             else "Connection aborted");
+                  end if;
+               end;
+            else
+               GNAT.Sockets.Connect_Socket (Socket => S, Server => Addr);
+            end if;
          exception
             when others =>
                GNAT.Sockets.Close_Socket (S);
@@ -608,7 +615,7 @@ package body SMTP.Transport is
          raise Server_Error with "Server hostname exceeds SPARKTLS limit";
       end if;
 
-      Runtime_State.Ensure_TLS_Initialized (Init_OK);
+      Ensure_TLS_Initialized (Init_OK);
       if not Init_OK then
          Close (Conn);
          raise Server_Error with "SPARKTLS initialization failed";
@@ -630,7 +637,7 @@ package body SMTP.Transport is
                Trust := Conn.Custom_Roots.all'Access;
             end;
          else
-            Runtime_State.Ensure_System_Roots (Roots_OK);
+            Ensure_System_Roots (Roots_OK);
             if not Roots_OK then
                Close (Conn);
                raise Server_Error
@@ -640,6 +647,7 @@ package body SMTP.Transport is
          end if;
       end if;
 
+      Conn.TLS_Pool := new SPARKTLS.Handshake_Pool (Size => 1);
       Conn.TLS_Sess := new SPARKTLS.Client_Session;
 
       declare
@@ -653,11 +661,11 @@ package body SMTP.Transport is
             Trust                => Trust,
             others               => <>);
       begin
-         Runtime_State.Configure_Session (Cfg, Conn.TLS_Sess.all);
+         Conn.TLS_Sess.all := SPARKTLS.Client.Configure (Cfg, Conn.TLS_Pool.all);
       end;
 
       Handshake : loop
-         Runtime_State.Advance_Session (Conn.TLS_Sess.all, Res);
+         SPARKTLS.Client.Advance (Conn.TLS_Sess.all, Conn.TLS_Pool.all, Res);
 
          case Res is
             when SPARKTLS.Has_Output =>
@@ -667,8 +675,6 @@ package body SMTP.Transport is
                      Msg : constant String :=
                        SPARKTLS.Describe (SPARKTLS.Last_Error (Conn.TLS_Sess.all));
                   begin
-                     Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-                     Free_Session (Conn.TLS_Sess);
                      Close (Conn);
                      raise Server_Error with "TLS handshake failed: " & Msg;
                   end;
@@ -680,8 +686,6 @@ package body SMTP.Transport is
                begin
                   Feed_One_TLS_Record (Conn, EOF);
                   if EOF then
-                     Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-                     Free_Session (Conn.TLS_Sess);
                      Close (Conn);
                      raise Server_Error
                        with "Connection closed during TLS handshake";
@@ -709,15 +713,11 @@ package body SMTP.Transport is
                     SPARKTLS.Describe (SPARKTLS.Last_Error (Conn.TLS_Sess.all));
                begin
                   Drain_And_Send (Conn);
-                  Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-                  Free_Session (Conn.TLS_Sess);
                   Close (Conn);
                   raise Server_Error with "TLS handshake failed: " & Msg;
                end;
 
             when SPARKTLS.Shutdown =>
-               Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-               Free_Session (Conn.TLS_Sess);
                Close (Conn);
                raise Server_Error
                  with "Server closed connection during TLS handshake";
@@ -730,14 +730,6 @@ package body SMTP.Transport is
       when Server_Error =>
          raise;
       when E : others =>
-         if Conn.TLS_Sess /= null then
-            begin
-               Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-            exception
-               when others => null;
-            end;
-            Free_Session (Conn.TLS_Sess);
-         end if;
          Close (Conn);
          raise Server_Error
            with "TLS error: " & Ada.Exceptions.Exception_Message (E);
@@ -953,12 +945,18 @@ package body SMTP.Transport is
                when others => null;
             end;
          end if;
-         begin
-            Runtime_State.Drop_Session (Conn.TLS_Sess.all);
-         exception
-            when others => null;
-         end;
+         if Conn.TLS_Pool /= null then
+            begin
+               SPARKTLS.Drop (Conn.TLS_Sess.all, Conn.TLS_Pool.all);
+            exception
+               when others => null;
+            end;
+         end if;
          Free_Session (Conn.TLS_Sess);
+      end if;
+
+      if Conn.TLS_Pool /= null then
+         Free_Pool (Conn.TLS_Pool);
       end if;
 
       if Conn.Custom_Roots /= null then
@@ -1003,7 +1001,7 @@ package body SMTP.Transport is
       Result     : String (1 .. 2 * Byte_Count);
       Pos        : Natural := 1;
    begin
-      Runtime_State.Ensure_TLS_Initialized (Init_OK);
+      Ensure_TLS_Initialized (Init_OK);
       if not Init_OK then
          raise Server_Error with "SPARKTLS RNG initialization failed";
       end if;

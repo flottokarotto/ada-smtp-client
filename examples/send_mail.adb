@@ -21,6 +21,7 @@ procedure Send_Mail is
       Put_Line ("  --security <mode>           none | starttls | tls (default: starttls)");
       Put_Line ("  --cafile <path>             Custom PEM CA bundle (default: OS trust store)");
       Put_Line ("  --insecure                  Disable TLS certificate & hostname verification");
+      Put_Line ("  --allow-insecure-auth       Allow AUTH over unencrypted (--security none) connections");
       Put_Line ("  --auth <mech>               plain | login (default: plain when --user set)");
       Put_Line ("  --user <username>           SMTP authentication username");
       Put_Line ("  --pass <password>           SMTP password (CR/LF stripped; overrides env)");
@@ -44,6 +45,7 @@ procedure Send_Mail is
    Sec       : SMTP.Secure_Connection := SMTP.STARTTLS;
    CA_File   : Unbounded_String;
    Verify    : Boolean := True;
+   Allow_Insecure_Auth : Boolean := False;
    Auth_Mech : Unbounded_String := To_Unbounded_String ("plain");
    Username  : Unbounded_String;
    Password  : Unbounded_String;
@@ -127,6 +129,8 @@ begin
             CA_File := To_Unbounded_String (Next_Arg (Arg));
          elsif Arg = "--insecure" then
             Verify := False;
+         elsif Arg = "--allow-insecure-auth" then
+            Allow_Insecure_Auth := True;
          elsif Arg = "--auth" then
             Auth_Mech := To_Unbounded_String (Next_Arg (Arg));
          elsif Arg = "--user" then
@@ -238,12 +242,13 @@ begin
       declare
          Server : constant SMTP.Receiver :=
            SMTP.Client.Initialize
-             (Server_Name        => To_String (Host),
-              Port               => Port,
-              Security           => Sec,
-              Credential         => Cred_Ptr,
-              CA_File            => To_String (CA_File),
-              Verify_Certificate => Verify);
+             (Server_Name         => To_String (Host),
+              Port                => Port,
+              Security            => Sec,
+              Credential          => Cred_Ptr,
+              CA_File             => To_String (CA_File),
+              Verify_Certificate  => Verify,
+              Allow_Insecure_Auth => Allow_Insecure_Auth);
          From_Addr : constant SMTP.E_Mail_Data := SMTP.Parse (To_String (From_Str));
          Status    : SMTP.Status;
       begin

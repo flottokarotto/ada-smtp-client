@@ -11,7 +11,6 @@ package body SMTP.Authentication.Plain is
    ----------------
 
    function Initialize (Auth_Cid, Password : String) return Credential is
-      Result : Credential;
    begin
       if Auth_Cid'Length > Octet_255'Last then
          raise Constraint_Error with "Auth_Cid exceeds 255 octets";
@@ -25,17 +24,17 @@ package body SMTP.Authentication.Plain is
          raise Constraint_Error with "Credentials cannot contain NUL";
       end if;
 
-      Result.Last_A := Auth_Cid'Length;
-      if Result.Last_A > 0 then
-         Result.Auth_Cid (1 .. Result.Last_A) := Auth_Cid;
-      end if;
+      return Result : Credential do
+         Result.Last_A := Auth_Cid'Length;
+         if Result.Last_A > 0 then
+            Result.Auth_Cid (1 .. Result.Last_A) := Auth_Cid;
+         end if;
 
-      Result.Last_P := Password'Length;
-      if Result.Last_P > 0 then
-         Result.Password (1 .. Result.Last_P) := Password;
-      end if;
-
-      return Result;
+         Result.Last_P := Password'Length;
+         if Result.Last_P > 0 then
+            Result.Password (1 .. Result.Last_P) := Password;
+         end if;
+      end return;
    end Initialize;
 
    -----------
@@ -43,12 +42,35 @@ package body SMTP.Authentication.Plain is
    -----------
 
    overriding function Image (Info : Credential) return String is
-      Payload : constant String :=
+      Raw : String :=
         ASCII.NUL & Info.Auth_Cid (1 .. Info.Last_A) &
         ASCII.NUL & Info.Password (1 .. Info.Last_P);
    begin
-      return Base64.Encode (Payload);
+      return Enc : constant String := Base64.Encode (Raw) do
+         Wipe (Raw);
+      end return;
    end Image;
+
+   -----------
+   -- Clear --
+   -----------
+
+   overriding procedure Clear (Info : in out Credential) is
+   begin
+      Wipe (Info.Auth_Cid);
+      Wipe (Info.Password);
+      Info.Last_A := 0;
+      Info.Last_P := 0;
+   end Clear;
+
+   --------------
+   -- Finalize --
+   --------------
+
+   overriding procedure Finalize (Info : in out Credential) is
+   begin
+      Clear (Info);
+   end Finalize;
 
    -----------------
    -- Before_Send --
@@ -62,16 +84,23 @@ package body SMTP.Authentication.Plain is
       Code    : Reply_Code;
       Reason  : Ada.Strings.Unbounded.Unbounded_String;
       Reply   : Server_Reply;
-      Payload : constant String := Image (Credential);
+      Payload : String := Image (Credential);
    begin
       Clear (Status);
-      Transport.Send_Line (Conn, "AUTH PLAIN " & Payload);
-      Transport.Read_Reply (Conn, Code, Reason);
-
-      if Code = Provide_Watchword then
-         Transport.Send_Line (Conn, Payload);
+      begin
+         Transport.Send_Line (Conn, "AUTH PLAIN " & Payload);
          Transport.Read_Reply (Conn, Code, Reason);
-      end if;
+
+         if Code = Provide_Watchword then
+            Transport.Send_Line (Conn, Payload);
+            Transport.Read_Reply (Conn, Code, Reason);
+         end if;
+      exception
+         when others =>
+            Wipe (Payload);
+            raise;
+      end;
+      Wipe (Payload);
 
       if Code = Auth_Successful then
          Set_Ok (Status);

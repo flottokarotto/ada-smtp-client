@@ -29,16 +29,20 @@ package SMTP is
    --  Configuration handle for an SMTP server (the mail receiver).
 
    function Initialize
-     (Server_Name        : String;
-      Port               : Natural := Default_SMTP_Port;
-      Security           : Secure_Connection := No;
-      Family             : Family_Type := Family_Unspec;
-      Credential         : access constant Authentication.Credential'Class := null;
-      Timeout            : Duration := 30.0;
-      CA_File            : String := "";
-      Verify_Certificate : Boolean := True;
-      Client_Domain      : String := "")
+     (Server_Name         : String;
+      Port                : Natural := 0;
+      Security            : Secure_Connection := STARTTLS;
+      Family              : Family_Type := Family_Unspec;
+      Credential          : access constant Authentication.Credential'Class := null;
+      Timeout             : Duration := 30.0;
+      CA_File             : String := "";
+      Verify_Certificate  : Boolean := True;
+      Client_Domain       : String := "";
+      Allow_Insecure_Auth : Boolean := False)
       return Receiver;
+   --  Configure an SMTP server target. When Port = 0, selects the standard
+   --  port for Security (587 for STARTTLS, 465 for TLS, 25 for No).
+   --  Allow_Insecure_Auth must be True to send credentials over Security => No.
 
    ----------------
    -- Reply_Code --
@@ -62,7 +66,8 @@ package SMTP is
    --  raises Reply_Code_Error if unknown.
 
    function Message (R : Reply_Code) return String;
-   --  Returns Image (R) & ' ' & Name (R).
+   --  Returns Image (R) & ' ' & Name (R), falling back to
+   --  "Unknown SMTP reply code" for unrecognized codes without raising.
 
    ------------
    -- Status --
@@ -115,15 +120,16 @@ private
    use Ada.Strings.Unbounded;
 
    type Receiver is record
-      Family             : Family_Type := Family_Unspec;
-      Name               : Unbounded_String;
-      Port               : Natural := Default_SMTP_Port;
-      Security           : Secure_Connection := No;
-      Auth               : access constant Authentication.Credential'Class := null;
-      Timeout            : Duration := 30.0;
-      CA_File            : Unbounded_String;
-      Verify_Certificate : Boolean := True;
-      Client_Domain      : Unbounded_String;
+      Family              : Family_Type := Family_Unspec;
+      Name                : Unbounded_String;
+      Port                : Natural := Default_Submission_Port;
+      Security            : Secure_Connection := STARTTLS;
+      Auth                : access constant Authentication.Credential'Class := null;
+      Timeout             : Duration := 30.0;
+      CA_File             : Unbounded_String;
+      Verify_Certificate  : Boolean := True;
+      Client_Domain       : Unbounded_String;
+      Allow_Insecure_Auth : Boolean := False;
    end record;
 
    type Status is record
@@ -174,5 +180,10 @@ private
      (R.Verify_Certificate);
    function Client_Domain (R : Receiver) return String is
      (To_String (R.Client_Domain));
+   function Allow_Insecure_Auth (R : Receiver) return Boolean is
+     (R.Allow_Insecure_Auth);
+
+   function Has_Control_Char (S : String) return Boolean;
+   function Is_Valid_Address (S : String) return Boolean;
 
 end SMTP;

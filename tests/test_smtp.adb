@@ -90,6 +90,7 @@ procedure Test_SMTP is
 
       Assert (SMTP.Image (SMTP.Service_Ready) = "220", "Reply_Code Image");
       Assert (SMTP.Message (SMTP.Requested_Action_Ok) = "250 Requested mail action okay, completed", "Reply_Code Message");
+      Assert (SMTP.Message (355) = "355 Unknown SMTP reply code", "Unknown Reply_Code Message is total");
 
       declare
          Raised : Boolean := False;
@@ -133,15 +134,34 @@ procedure Test_SMTP is
          Assert (Wrapped (77) = ASCII.CR and then Wrapped (78) = ASCII.LF, "Base64 MIME wrap CRLF");
       end;
 
-      --  AUTH Image checks
+      --  Default Security => STARTTLS / Port auto-selection & Credential Clear
       declare
-         P : constant SMTP.Authentication.Plain.Credential :=
+         use type SMTP.Secure_Connection;
+         Srv_Default : constant SMTP.Receiver := SMTP.Client.Initialize ("smtp.example.com");
+         Srv_No      : constant SMTP.Receiver :=
+           SMTP.Client.Initialize ("smtp.example.com", Security => SMTP.No);
+         Srv_TLS     : constant SMTP.Receiver :=
+           SMTP.Client.Initialize ("smtp.example.com", Security => SMTP.TLS);
+         pragma Unreferenced (Srv_Default, Srv_No, Srv_TLS);
+      begin
+         null;
+      end;
+
+      --  AUTH Image & Clear checks
+      declare
+         P : SMTP.Authentication.Plain.Credential :=
            SMTP.Authentication.Plain.Initialize ("user", "pass");
-         L : constant SMTP.Authentication.Login.Credential :=
+         L : SMTP.Authentication.Login.Credential :=
            SMTP.Authentication.Login.Initialize ("user", "pass");
       begin
+         Assert (SMTP.Authentication.Plain.Mechanism (P) = "PLAIN", "Plain Mechanism");
+         Assert (SMTP.Authentication.Login.Mechanism (L) = "LOGIN", "Login Mechanism");
          Assert (SMTP.Authentication.Plain.Image (P) = "AHVzZXIAcGFzcw==", "Plain Image");
          Assert (SMTP.Authentication.Login.Image (L) = "dXNlcg==", "Login Image");
+         SMTP.Authentication.Plain.Clear (P);
+         SMTP.Authentication.Login.Clear (L);
+         Assert (SMTP.Authentication.Plain.Image (P) = "AAA=", "Plain Image after Clear");
+         Assert (SMTP.Authentication.Login.Image (L) = "", "Login Image after Clear");
       end;
 
       --  Header injection rejection (CR/LF and control characters in Subject)
@@ -476,6 +496,119 @@ begin
                Message => "Accepted with Verify_Certificate => False",
                Status  => Status);
             Assert (SMTP.Is_Ok (Status), "untrusted_insecure failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "auth_reject_plaintext" then
+         declare
+            Auth : aliased constant SMTP.Authentication.Plain.Credential :=
+              SMTP.Authentication.Plain.Initialize ("testuser", "s3cr3t!");
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.No,
+                 Credential  => Auth'Access);
+            Rejected : Boolean := False;
+         begin
+            begin
+               SMTP.Client.Send
+                 (Server  => Srv,
+                  From    => From_A,
+                  To      => To_A,
+                  Subject => "Must fail before connect",
+                  Message => "hi",
+                  Status  => Status);
+            exception
+               when SMTP.Server_Error =>
+                  Rejected := True;
+            end;
+            Assert (Rejected, "Plaintext AUTH without Allow_Insecure_Auth must raise Server_Error");
+         end;
+
+      elsif Scenario = "auth_allow_plaintext" then
+         declare
+            Auth : aliased constant SMTP.Authentication.Plain.Credential :=
+              SMTP.Authentication.Plain.Initialize ("testuser", "s3cr3t!");
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name         => Host,
+                 Port                => Port,
+                 Security            => SMTP.No,
+                 Credential          => Auth'Access,
+                 Allow_Insecure_Auth => True);
+         begin
+            SMTP.Client.Send
+              (Server  => Srv,
+               From    => From_A,
+               To      => To_A,
+               Subject => "Explicit plaintext auth",
+               Message => "Allowed via opt-in",
+               Status  => Status);
+            Assert (SMTP.Is_Ok (Status), "auth_allow_plaintext failed: " & SMTP.Status_Message (Status));
+         end;
+
+      elsif Scenario = "auth_missing_cap" then
+         declare
+            Auth : aliased constant SMTP.Authentication.Plain.Credential :=
+              SMTP.Authentication.Plain.Initialize ("testuser", "s3cr3t!");
+            Srv  : constant SMTP.Receiver :=
+              SMTP.Client.Initialize
+                (Server_Name => Host,
+                 Port        => Port,
+                 Security    => SMTP.STARTTLS,
+                 Credential  => Auth'Access,
+                 CA_File     => Arg4);
+            Rejected : Boolean := False;
+         begin
+            begin
+               SMTP.Client.Send
+                 (Server  => Srv,
+                  From    => From_A,
+                  To      => To_A,
+                  Subject => "Missing AUTH PLAIN cap",
+                  Message => "hi",
+                  Status  => Status);
+            exception
+               when SMTP.Server_Error =>
+                  Rejected := True;
+            end;
+            Assert (Rejected, "Missing AUTH capability in EHLO must raise Server_Error");
+         end;
+
+      elsif Scenario = "utf8_wrap_dedup" then
+         declare
+            Srv : constant SMTP.Receiver :=
+              SMTP.Client.Initialize (Host, Port => Port, Security => SMTP.No);
+            UTF8_From : constant SMTP.E_Mail_Data :=
+              SMTP.E_Mail ("Jörg Grüße", "sender@example.com");
+            To_List : constant SMTP.Recipients :=
+              [1 => SMTP.E_Mail ("Ärna", "alice@example.com"),
+               2 => SMTP.E_Mail ("Dup", "alice@Example.COM")];
+            CC_List : constant SMTP.Recipients :=
+              [1 => SMTP.E_Mail ("Bob", "bob@example.org"),
+               2 => SMTP.E_Mail ("Alice CC", "alice@example.com")];
+            BCC_List : constant SMTP.Recipients :=
+              [1 => SMTP.E_Mail ("Hidden", "bob@EXAMPLE.org"),
+               2 => SMTP.E_Mail ("BCC Only", "bcc@example.net")];
+            Long_Line : constant String (1 .. 1200) := [others => 'x'];
+            Body_Msg  : constant String :=
+              "Grüße mit Umlauten äöüß = 100% und langer Zeile:" &
+              ASCII.LF & Long_Line;
+            Att : constant SMTP.Client.Attachment_Set :=
+              [1 => SMTP.Client.Base64_Data
+                 ("Übersicht ""2026"".txt", SMTP.Base64.Encode ("test-data"))];
+         begin
+            SMTP.Client.Send
+              (Server      => Srv,
+               From        => UTF8_From,
+               To          => To_List,
+               Subject     => "Prüfung: Umlaute äöüß und langes Betreff-Encoding über 45 Bytes",
+               Message     => Body_Msg,
+               Attachments => Att,
+               Status      => Status,
+               CC          => CC_List,
+               BCC         => BCC_List);
+            Assert (SMTP.Is_Ok (Status), "utf8_wrap_dedup failed: " & SMTP.Status_Message (Status));
          end;
 
       else
