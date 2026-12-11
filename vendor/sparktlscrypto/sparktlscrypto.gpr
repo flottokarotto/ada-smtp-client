@@ -4,85 +4,49 @@ project SPARKTLSCrypto is
    for Library_Name use "sparktlscrypto";
    for Library_Version use Project'Library_Name & ".so." & SPARKTLSCrypto_Config.Crate_Version;
 
-   --  Accelerated tiers: pure-SPARK portable Ada only (disabled, default,
-   --  zero inline assembly across x86_64/aarch64/arm), CPUID dispatch
-   --  (enabled, x86_64 only), or assume_bmi2_adx (test lanes).
-   type Asm_Kind is ("disabled", "enabled", "assume_bmi2_adx");
+   --  Accelerated tiers: dispatch on CPUID (enabled, default), never
+   --  (disabled: proven SPARK code only), or assume the BMI2/ADX tier is
+   --  present without CPUID (assume_bmi2_adx: constant-time test lanes
+   --  under Valgrind only). Compiled in via SPARKTLSCrypto.Tier_Config.
+   type Asm_Kind is ("enabled", "disabled", "assume_bmi2_adx");
    Asm_Mode : Asm_Kind := External ("SPARKTLSCRYPTO_ASM", "disabled");
 
-   --  128-bit arithmetic: native Interfaces.Unsigned_128 (64-bit targets)
-   --  or pure-Ada 2x64-bit U128 emulation (32-bit targets like armhf where
-   --  GNAT defines Unsigned_128 as 64-bit).
+   --  128-bit unsigned arithmetic: native Interfaces.Unsigned_128 (64-bit
+   --  targets) or pure-Ada 2x64-bit emulation (32-bit targets where GNAT
+   --  defines Interfaces.Unsigned_128 as 64-bit).
    type U128_Kind is ("native", "emulated");
    U128_Mode : U128_Kind := External ("SPARKTLSCRYPTO_U128", "native");
 
-   U128_Excluded := ();
-   case U128_Mode is
-      when "emulated" =>
-         U128_Excluded :=
-           ("sparktlscrypto-u128__native.ads",
-            "sparktlscrypto-u128__native.adb");
-      when "native" =>
-         U128_Excluded :=
-           ("sparktlscrypto-u128__emulated.ads",
-            "sparktlscrypto-u128__emulated.adb");
-   end case;
-
    case Asm_Mode is
       when "disabled" =>
-         for Source_Dirs use ("src", "src/portable", "src/u128", "src/tiers/disabled");
-         for Excluded_Source_Files use
-           ("sparktlscrypto-cpu.adb",
-            "sparktlscrypto-aes_ni.adb",
-            "sparktlscrypto-aes_gcm_avx2.adb",
-            "sparktlscrypto-aes_gcm_avx512.adb",
-            "sparktlscrypto-bignat64_adx.adb",
-            "sparktlscrypto-chacha20_avx512.adb",
-            "sparktlscrypto-ghash_ni.adb",
-            "sparktlscrypto-p256_gather_avx2.adb",
-            "sparktlscrypto-poly1305_avx512.adb",
-            "sparktlscrypto-poly1305_avx512_ifma.adb",
-            "sparktlscrypto-hashing-sha256.adb") & U128_Excluded;
+         for Source_Dirs use
+           ("src", "src/arch/portable", "src/u128/" & U128_Mode,
+            "src/tiers/disabled");
       when others =>
-         for Source_Dirs use ("src", "src/u128", "src/tiers/" & Asm_Mode);
-         for Excluded_Source_Files use U128_Excluded;
+         for Source_Dirs use
+           ("src", "src/arch/x86_64", "src/u128/" & U128_Mode,
+            "src/tiers/" & Asm_Mode);
    end case;
 
-   Asm_Dir_Suffix := "";
+   --  The tier variants share basenames (Tier_Config), so each Asm_Mode /
+   --  U128_Mode gets its own object and library directory; the default keeps
+   --  the paths the proof and CI scripts expect.
+   Dir_Suffix := "";
    case Asm_Mode is
-      when "disabled" => Asm_Dir_Suffix := "";
-      when others     => Asm_Dir_Suffix := "/" & Asm_Mode;
+      when "enabled" =>
+         case U128_Mode is
+            when "native"   => Dir_Suffix := "";
+            when "emulated" => Dir_Suffix := "/emulated";
+         end case;
+      when others =>
+         case U128_Mode is
+            when "native"   => Dir_Suffix := "/" & Asm_Mode;
+            when "emulated" => Dir_Suffix := "/" & Asm_Mode & "_emulated";
+         end case;
    end case;
-   for Object_Dir use "obj" & Asm_Dir_Suffix;
+   for Object_Dir use "obj" & Dir_Suffix;
    for Create_Missing_Dirs use "True";
-   for Library_Dir use "lib" & Asm_Dir_Suffix;
-
-   package Naming is
-      case Asm_Mode is
-         when "disabled" =>
-            for Body ("SPARKTLSCrypto.CPU")                  use "sparktlscrypto-cpu__portable.adb";
-            for Body ("SPARKTLSCrypto.AES_NI")               use "sparktlscrypto-aes_ni__portable.adb";
-            for Body ("SPARKTLSCrypto.AES_GCM_AVX2")         use "sparktlscrypto-aes_gcm_avx2__portable.adb";
-            for Body ("SPARKTLSCrypto.AES_GCM_AVX512")       use "sparktlscrypto-aes_gcm_avx512__portable.adb";
-            for Body ("SPARKTLSCrypto.BigNat64_ADX")         use "sparktlscrypto-bignat64_adx__portable.adb";
-            for Body ("SPARKTLSCrypto.ChaCha20_AVX512")      use "sparktlscrypto-chacha20_avx512__portable.adb";
-            for Body ("SPARKTLSCrypto.GHASH_NI")             use "sparktlscrypto-ghash_ni__portable.adb";
-            for Body ("SPARKTLSCrypto.P256_Gather_AVX2")     use "sparktlscrypto-p256_gather_avx2__portable.adb";
-            for Body ("SPARKTLSCrypto.Poly1305_AVX512")      use "sparktlscrypto-poly1305_avx512__portable.adb";
-            for Body ("SPARKTLSCrypto.Poly1305_AVX512_IFMA") use "sparktlscrypto-poly1305_avx512_ifma__portable.adb";
-            for Body ("SPARKTLSCrypto.Hashing.SHA256")       use "sparktlscrypto-hashing-sha256__portable.adb";
-         when others =>
-            null;
-      end case;
-      case U128_Mode is
-         when "emulated" =>
-            for Spec ("SPARKTLSCrypto.U128") use "sparktlscrypto-u128__emulated.ads";
-            for Body ("SPARKTLSCrypto.U128") use "sparktlscrypto-u128__emulated.adb";
-         when "native" =>
-            for Spec ("SPARKTLSCrypto.U128") use "sparktlscrypto-u128__native.ads";
-            for Body ("SPARKTLSCrypto.U128") use "sparktlscrypto-u128__native.adb";
-      end case;
-   end Naming;
+   for Library_Dir use "lib" & Dir_Suffix;
 
    type Library_Type_Type is ("relocatable", "static", "static-pic");
    Library_Type : Library_Type_Type :=
@@ -171,10 +135,26 @@ project SPARKTLSCrypto is
       when "debug" =>
          Build_Switches := ("-g", "-Og");
       when "ctgrind" =>
-         Build_Switches :=
-           ("-O2", "-g",
-            "-fno-tree-vrp",
-            "-fno-tree-vectorize");
+         --  Constant-time analysis under Valgrind. Keep the default
+         --  scalar units on a Valgrind-friendly baseline and disable
+         --  GCC's auto-vectorization. The explicit AVX-512 modules
+         --  still get AVX512_Switches through their per-file switches
+         --  below so their inline asm can assemble, but ordinary
+         --  scalar units must not emit EVEX/zmm instructions before
+         --  runtime CPUID dispatch runs.
+         case Asm_Mode is
+            when "disabled" =>
+               Build_Switches :=
+                 ("-O2", "-g",
+                  "-fno-tree-vrp",
+                  "-fno-tree-vectorize");
+            when others =>
+               Build_Switches :=
+                 ("-O2", "-g",
+                  "-fno-tree-vrp",
+                  "-march=x86-64-v2",
+                  "-fno-tree-vectorize");
+         end case;
    end case;
 
    package Compiler is
@@ -192,6 +172,11 @@ project SPARKTLSCrypto is
          when "disabled" =>
             null;
          when others =>
+            --  Keep optimized/default builds on the portable x86-64-v2
+            --  baseline. The accelerated units still need instruction
+            --  feature switches so their inline asm assembles, but those
+            --  switches must not give GCC permission to emit AVX-512 in
+            --  ordinary scalar units before runtime CPUID dispatch runs.
             for Switches ("sparktlscrypto-aes_ni.adb") use
               Compile_Checks_Switches &
               Build_Switches &
