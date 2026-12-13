@@ -114,15 +114,8 @@ private
      (D : out Scalar_64;
       A : in  Scalar_64);
 
-   --  Montgomery product modulo n: D = A * B * 2^-256 mod n, inputs below
-   --  n. Mont_Mul_N dispatches to the BMI2/ADX tier when present, else
-   --  to Mont_Mul_N_Portable (proven SPARK); both are visible so tests
-   --  can compare them.
+   --  Montgomery product modulo n: D = A * B * 2^-256 mod n, inputs below n.
    procedure Mont_Mul_N
-     (D    : out Scalar_64;
-      A, B : in  Scalar_64);
-
-   procedure Mont_Mul_N_Portable
      (D    : out Scalar_64;
       A, B : in  Scalar_64);
 

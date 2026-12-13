@@ -42,7 +42,7 @@ Original library code Copyright (c) 2026, Jon Andrew.
 
 ------------------------------------------------------------------------
 4. sparktlscrypto (https://github.com/flottokarotto/SPARKTLSCrypto.git)
-   License: BSD-3-Clause (Copyright (c) 2026, Jon Andrew)
+   License: BSD-3-Clause (Copyright (c) 2026, Jon Andrew; Copyright (c) 2026, Florian Fischer)
 ------------------------------------------------------------------------
 
 Several implementation units are ports, adaptations, or drop-in
@@ -50,14 +50,9 @@ replacements for algorithms from other permissively licensed projects:
 
 - BearSSL: Portions of the RSA and P-256 code are ported from BearSSL
   implementations by Thomas Pornin (MIT License).
-- Fiat-Crypto: Fiat P-256 and Curve25519 field arithmetic units are
+- Fiat-Crypto: Fiat P-256, P-384, and Curve25519 field arithmetic units are
   generated or ported from Fiat-Crypto style formally verified
   arithmetic (MIT/PLV-derived arithmetic).
-- SHA-NI SHA-256 (x86_64 variant): Translation of Jeffrey Walton's
-  sha256-x86.c (public domain).
-- PCLMULQDQ GHASH (x86_64 variant): Implements GHASH per Shay Gueron
-  and Michael E. Kounavis (Intel white paper), referencing Andy
-  Polyakov's ghash-x86_64.pl formulation (no code copied).
 
 ------------------------------------------------------------------------
 5. sparkmlkem (https://github.com/docandrew/sparkmlkem.git)

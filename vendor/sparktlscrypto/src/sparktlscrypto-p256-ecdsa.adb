@@ -3,13 +3,10 @@
 --  Scalar mod-n arithmetic uses 4×64-bit limbs with Barrett reduction
 --  for the few products a signature needs. The inversion mod n, which is
 --  hundreds of products, runs in the Montgomery domain (R = 2^256) on a
---  dedicated four-limb multiply: Mont_Mul_N_Portable here in SPARK, or
---  the BMI2/ADX tier's Mont_Mul_4 when the CPU has it.
+--  dedicated four-limb multiply: Mont_Mul_N in SPARK.
 
 with SPARKTLSCrypto.P256.Point; use SPARKTLSCrypto.P256.Point;
 with SPARKTLSCrypto.BigNat64;
-with SPARKTLSCrypto.BigNat64_ADX;
-with SPARKTLSCrypto.CPU;
 with SPARKTLSCrypto.U128; use SPARKTLSCrypto.U128;
 
 package body SPARKTLSCrypto.P256.ECDSA with
@@ -374,7 +371,7 @@ is
    --  Max_Words record. All arithmetic is on modular types; every
    --  narrowing masks first, so there is no overflow or range check to
    --  discharge beyond the indices.
-   procedure Mont_Mul_N_Portable
+   procedure Mont_Mul_N
      (D    : out Scalar_64;
       A, B : in  Scalar_64)
    is
@@ -443,24 +440,6 @@ is
       pragma Inspection_Point (M);
       pragma Warnings (GNATprove, On, "unused assignment");
       pragma Warnings (GNATprove, On, "statement has no effect");
-   end Mont_Mul_N_Portable;
-
-   procedure Mont_Mul_N
-     (D    : out Scalar_64;
-      A, B : in  Scalar_64)
-   is
-   begin
-      --  The tier flag is fixed at elaboration: no data-dependent branch.
-      if SPARKTLSCrypto.CPU.Has_BMI2_ADX then
-         SPARKTLSCrypto.BigNat64_ADX.Mont_Mul_4
-           (SPARKTLSCrypto.BigNat64.Limbs_4 (D),
-            SPARKTLSCrypto.BigNat64.Limbs_4 (A),
-            SPARKTLSCrypto.BigNat64.Limbs_4 (B),
-            SPARKTLSCrypto.BigNat64.Limbs_4 (N64),
-            N0I);
-      else
-         Mont_Mul_N_Portable (D, A, B);
-      end if;
    end Mont_Mul_N;
 
    ---------------------------------------------------------------

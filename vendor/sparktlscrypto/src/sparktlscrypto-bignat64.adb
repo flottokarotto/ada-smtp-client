@@ -1,6 +1,4 @@
 with Interfaces; use Interfaces;
-with SPARKTLSCrypto.CPU;
-with SPARKTLSCrypto.BigNat64_ADX;
 with SPARKTLSCrypto.U128; use SPARKTLSCrypto.U128;
 
 package body SPARKTLSCrypto.BigNat64 with
@@ -239,7 +237,7 @@ is
    --  Montgomery multiplication: Result = A * B * R^(-1) mod M
    ----------------------------------------------------------------------------
 
-   procedure Monty_Mul_Portable
+   procedure Monty_Mul
      (Result : out Big_Nat;
       A, B   : in  Big_Nat;
       M      : in  Big_Nat;
@@ -325,22 +323,6 @@ is
             end;
          end loop;
       end;
-   end Monty_Mul_Portable;
-
-   procedure Monty_Mul
-     (Result : out Big_Nat;
-      A, B   : in  Big_Nat;
-      M      : in  Big_Nat;
-      M0I    : in  Word)
-   is
-   begin
-      --  The flag is fixed at elaboration and the size is public, so
-      --  this branch depends on nothing secret.
-      if SPARKTLSCrypto.CPU.Has_BMI2_ADX and then M.Len mod 4 = 0 then
-         SPARKTLSCrypto.BigNat64_ADX.Monty_Mul (Result, A, B, M, M0I);
-      else
-         Monty_Mul_Portable (Result, A, B, M, M0I);
-      end if;
    end Monty_Mul;
 
    procedure Monty_Sqr
@@ -350,11 +332,7 @@ is
       M0I    : in  Word)
    is
    begin
-      if SPARKTLSCrypto.CPU.Has_BMI2_ADX and then M.Len mod 4 = 0 then
-         SPARKTLSCrypto.BigNat64_ADX.Monty_Sqr (Result, A, M, M0I);
-      else
-         Monty_Mul_Portable (Result, A, A, M, M0I);
-      end if;
+      Monty_Mul (Result, A, A, M, M0I);
    end Monty_Sqr;
 
    ----------------------------------------------------------------------------

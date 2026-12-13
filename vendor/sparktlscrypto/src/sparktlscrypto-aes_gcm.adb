@@ -1,27 +1,50 @@
 with Interfaces; use Interfaces;
-with SPARKTLSCrypto.AES_Dispatch;
-with SPARKTLSCrypto.AES_NI;
-with SPARKTLSCrypto.AES_GCM_AVX512;
-with SPARKTLSCrypto.AES_GCM_AVX2;
-with SPARKTLSCrypto.GHASH_Dispatch;
-with SPARKTLSCrypto.GHASH_NI;
 
 package body SPARKTLSCrypto.AES_GCM with
    SPARK_Mode => On
 is
 
-   package HW_AES renames SPARKTLSCrypto.AES_Dispatch;
+   package HW_AES renames SPARKNaCl.AES;
 
    ----------------------------------------------------------------------------
-   --  GF(2^128) multiplication for GHASH (NIST SP 800-38D)
-   --  Bit-by-bit method: 128 iterations.
+   --  GF(2^128) multiplication for GHASH (NIST SP 800-38D §6.3, Algorithm 1)
+   --  Bit-by-bit constant-time reference: 128 iterations.
    ----------------------------------------------------------------------------
 
-   --  Inline-renamed: the dispatcher picks PCLMULQDQ when available,
-   --  else the bit-by-bit reference. Same semantics as the prior local
-   --  GF128_Mul implementation; ~50x faster on x86_64 with PCLMULQDQ.
-   function GF128_Mul (X : Bytes_16; Y : Bytes_16) return Bytes_16
-      renames SPARKTLSCrypto.GHASH_Dispatch.GF128_Mul;
+   function GF128_Mul (X : Bytes_16; Y : Bytes_16) return Bytes_16 is
+      Z    : Bytes_16 := (others => 0);
+      V    : Bytes_16 := X;
+      LSB  : Byte;
+      Mask : Byte;
+
+      procedure Shift_Right_1 (W : in out Bytes_16) is
+         Carry      : Byte := 0;
+         Next_Carry : Byte;
+      begin
+         for I in 0 .. 15 loop
+            Next_Carry := W (N32 (I)) and 1;
+            W (N32 (I)) := Byte (Shift_Right (Unsigned_8 (W (N32 (I))), 1))
+                            or Byte (Shift_Left (Unsigned_8 (Carry), 7));
+            Carry := Next_Carry;
+         end loop;
+      end Shift_Right_1;
+   begin
+      for I in 0 .. 127 loop
+         --  The selected bit is secret. Byte subtraction is modular:
+         --  0 - 0 = 0 and 0 - 1 = 255, selecting the same XOR as NIST
+         --  Algorithm 1 without a secret-dependent branch.
+         Mask := 0 - (Shift_Right (Y (N32 (I / 8)), 7 - I mod 8) and 1);
+         for J in 0 .. 15 loop
+            Z (N32 (J)) := Z (N32 (J)) xor (V (N32 (J)) and Mask);
+         end loop;
+
+         LSB := V (15) and 1;
+         Shift_Right_1 (V);
+
+         V (0) := V (0) xor (16#E1# and (0 - LSB));
+      end loop;
+      return Z;
+   end GF128_Mul;
 
    ----------------------------------------------------------------------------
    --  GHASH
@@ -209,14 +232,9 @@ is
    ----------------------------------------------------------------------------
    --  In-place AES-CTR: XOR Buf with the keystream in place. Works
    --  on any-First slice (so callers can pass `Output.Data (Pos ..
-   --  Pos + Len - 1)` directly and skip the intermediate Ciphertext
-   --  allocation / copy that the Output-version requires).
-   --
-   --  Both InPlace variants pre-byteswap the round keys ONCE up-front
-   --  (one PSHUFB per round-key word, ~22 PSHUFBs total for AES-128
-   --  / 30 for AES-256) and then use the Cipher_*_PreSw fast path in
-   --  the loop, which avoids the per-block PSHUFB.  At 16 KB / 1024
-   --  blocks, that's ~11K PSHUFBs saved for AES-128.
+   ----------------------------------------------------------------------------
+   --  In-place CTR encryption (shared by Encrypt_InPlace and
+   --  Portable_Decrypt).
    ----------------------------------------------------------------------------
    procedure AES_CTR_128_InPlace
      (Buf : in out Byte_Seq;
@@ -224,44 +242,16 @@ is
       ICB : in     Bytes_16)
    with Pre => Buf'Length > 0 and Buf'Last < N32'Last
    is
-      use SPARKTLSCrypto.AES_NI;
       CB        : Bytes_16 := ICB;
       Keystream : Bytes_16;
       Pos       : N32 := 0;
       Remaining : N32;
       Buf_Len   : constant N32 := N32 (Buf'Length);
       Base      : constant N32 := Buf'First;
-      Pre_RK    : Pre_Swapped_RKs_128         with Relaxed_Initialization;
-      Have_HW   : constant Boolean := SPARKTLSCrypto.AES_NI.Has_AESNI;
-      Ctr_Buf   : SPARKTLSCrypto.AES_NI.Bytes_64 := (others => 0);
    begin
-      if Have_HW then
-         Pre_Swap_RKs_128 (K, Pre_RK);
-
-         --  4-way pipelined fast path: interleaved AESENC chains hit
-         --  ~1 cycle/AESENC instead of stalling on the 4-cycle latency.
-         --  XOR fused into the asm — no Ada-level 64-byte XOR loop.
-         while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-            pragma Loop_Invariant (Pos <= Buf_Len - 64 and Pos mod 16 = 0);
-            for B in 0 .. 3 loop
-               for I in 0 .. 15 loop
-                  Ctr_Buf (N32 (B * 16 + I)) := CB (N32 (I));
-               end loop;
-               Increment_Counter (CB);
-            end loop;
-            Cipher_4x_128_PreSw_XOR
-              (Buf (Base + Pos .. Base + Pos + 63), Ctr_Buf, Pre_RK);
-            Pos := Pos + 64;
-         end loop;
-      end if;
-
       while Buf_Len >= 16 and then Pos <= Buf_Len - 16 loop
          pragma Loop_Invariant (Pos <= Buf_Len - 16 and Pos mod 16 = 0);
-         if Have_HW then
-            Cipher_128_PreSw (Keystream, CB, Pre_RK);
-         else
-            HW_AES.Cipher (Keystream, CB, K);
-         end if;
+         HW_AES.Cipher (Keystream, CB, K);
          for I in 0 .. 15 loop
             Buf (Base + Pos + N32 (I)) :=
                Buf (Base + Pos + N32 (I)) xor Keystream (N32 (I));
@@ -272,11 +262,7 @@ is
 
       Remaining := Buf_Len - Pos;
       if Remaining > 0 then
-         if Have_HW then
-            Cipher_128_PreSw (Keystream, CB, Pre_RK);
-         else
-            HW_AES.Cipher (Keystream, CB, K);
-         end if;
+         HW_AES.Cipher (Keystream, CB, K);
          for I in N32 range 0 .. Remaining - 1 loop
             pragma Loop_Invariant (I < Remaining and Base + Pos + I <= Buf'Last);
             Buf (Base + Pos + I) :=
@@ -291,41 +277,16 @@ is
       ICB : in     Bytes_16)
    with Pre => Buf'Length > 0 and Buf'Last < N32'Last
    is
-      use SPARKTLSCrypto.AES_NI;
       CB        : Bytes_16 := ICB;
       Keystream : Bytes_16;
       Pos       : N32 := 0;
       Remaining : N32;
       Buf_Len   : constant N32 := N32 (Buf'Length);
       Base      : constant N32 := Buf'First;
-      Pre_RK    : Pre_Swapped_RKs_256         with Relaxed_Initialization;
-      Have_HW   : constant Boolean := SPARKTLSCrypto.AES_NI.Has_AESNI;
-      Ctr_Buf   : SPARKTLSCrypto.AES_NI.Bytes_64 := (others => 0);
    begin
-      if Have_HW then
-         Pre_Swap_RKs_256 (K, Pre_RK);
-
-         while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-            pragma Loop_Invariant (Pos <= Buf_Len - 64 and Pos mod 16 = 0);
-            for B in 0 .. 3 loop
-               for I in 0 .. 15 loop
-                  Ctr_Buf (N32 (B * 16 + I)) := CB (N32 (I));
-               end loop;
-               Increment_Counter (CB);
-            end loop;
-            Cipher_4x_256_PreSw_XOR
-              (Buf (Base + Pos .. Base + Pos + 63), Ctr_Buf, Pre_RK);
-            Pos := Pos + 64;
-         end loop;
-      end if;
-
       while Buf_Len >= 16 and then Pos <= Buf_Len - 16 loop
          pragma Loop_Invariant (Pos <= Buf_Len - 16 and Pos mod 16 = 0);
-         if Have_HW then
-            Cipher_256_PreSw (Keystream, CB, Pre_RK);
-         else
-            HW_AES.Cipher (Keystream, CB, K);
-         end if;
+         HW_AES.Cipher (Keystream, CB, K);
          for I in 0 .. 15 loop
             Buf (Base + Pos + N32 (I)) :=
                Buf (Base + Pos + N32 (I)) xor Keystream (N32 (I));
@@ -336,11 +297,7 @@ is
 
       Remaining := Buf_Len - Pos;
       if Remaining > 0 then
-         if Have_HW then
-            Cipher_256_PreSw (Keystream, CB, Pre_RK);
-         else
-            HW_AES.Cipher (Keystream, CB, K);
-         end if;
+         HW_AES.Cipher (Keystream, CB, K);
          for I in N32 range 0 .. Remaining - 1 loop
             pragma Loop_Invariant (I < Remaining and Base + Pos + I <= Buf'Last);
             Buf (Base + Pos + I) :=
@@ -375,25 +332,6 @@ is
          end loop;
       end XOR_Block_Local;
    begin
-      --  Aggregated 4-block fast path: one reduction per 4 blocks
-      --  using pre-computed H, H^2, H^3, H^4. Costs 3 single-block
-      --  GF128_Muls upfront (Compute_H_Powers); break-even around
-      --  4 blocks, big win on TLS records (≥ 64 blocks).
-      if SPARKTLSCrypto.GHASH_NI.Has_PCLMULQDQ and then Buf_Len >= 64 then
-         declare
-            HP : SPARKTLSCrypto.GHASH_NI.Pre_H_Powers;
-         begin
-            SPARKTLSCrypto.GHASH_NI.Compute_H_Powers (H, HP);
-            while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-               pragma Loop_Invariant
-                 (Pos <= Buf_Len - 64 and Pos mod 16 = 0);
-               SPARKTLSCrypto.GHASH_NI.GHASH_4_Blocks
-                 (S, Buf (Base + Pos .. Base + Pos + 63), HP);
-               Pos := Pos + 64;
-            end loop;
-         end;
-      end if;
-
       while Buf_Len >= 16 and then Pos <= Buf_Len - 16 loop
          pragma Loop_Invariant (Pos <= Buf_Len - 16 and Pos mod 16 = 0);
          for I in 0 .. 15 loop
@@ -512,149 +450,13 @@ is
          GHASH_Bytes (S, H, AAD);
       end if;
 
-      --  Fully fused AES + GHASH bulk path: one asm call per 4-block
-      --  stripe, ciphertext stays in xmm registers between encrypt
-      --  and authenticate. Falls back to separate passes if the CPU
-      --  lacks AES-NI or PCLMULQDQ, or the buffer is too short.
-      declare
-         use SPARKTLSCrypto.AES_NI;
-         Buf_Len : constant N32 := N32 (Buf'Length);
-         Base    : constant N32 := Buf'First;
-         Have_HW : constant Boolean :=
-            SPARKTLSCrypto.AES_NI.Has_AESNI
-            and then SPARKTLSCrypto.GHASH_NI.Has_PCLMULQDQ;
-      begin
-         if Have_HW
-            and then SPARKTLSCrypto.AES_GCM_AVX512.Has_AVX512_AES_GCM
-            and then Buf_Len >= 256
-         then
-            --  AVX-512 / VAES + VPCLMULQDQ-zmm tier:
-            --    16-block VAES encrypt (4 zmm chains)
-            --  + 16-block VPCLMULQDQ-zmm aggregated GHASH
-            --  per 256-byte stripe.
-            declare
-               Pre_RK   : Pre_Swapped_RKs_128;
-               HP_16    : SPARKTLSCrypto.AES_GCM_AVX512.Pre_H_Powers_16;
-               CB       : Bytes_16 := J0;
-               Ctr_256  : SPARKTLSCrypto.AES_GCM_AVX512.Bytes_256;
-               Pos      : N32 := 0;
-            begin
-               Pre_Swap_RKs_128 (RK, Pre_RK);
-               SPARKTLSCrypto.AES_GCM_AVX512.Compute_H_Powers_16 (H, HP_16);
-
-               while Buf_Len >= 256 and then Pos <= Buf_Len - 256 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 256 and Pos mod 16 = 0);
-                  SPARKTLSCrypto.AES_GCM_AVX512.Build_Ctr_Block_16
-                    (CB, Ctr_256);
-                  SPARKTLSCrypto.AES_GCM_AVX512.Cipher_16x_128_VAES_XOR
-                    (Buf (Base + Pos .. Base + Pos + 255),
-                     Ctr_256, Pre_RK);
-                  SPARKTLSCrypto.AES_GCM_AVX512.GHASH_16_Blocks
-                    (S, Buf (Base + Pos .. Base + Pos + 255), HP_16);
-                  Pos := Pos + 256;
-               end loop;
-
-               --  Tail: < 256 bytes. CB holds the next free counter.
-               --  Drop down to the 4-block fused-stripe path for the
-               --  remaining 0-3 stripes + per-block tail.
-               if Pos < Buf_Len then
-                  AES_CTR_128_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         elsif Have_HW and then Buf_Len >= 128 then
-            --  2-stripe pipelined fast path: encrypt stripe k while
-            --  GHASHing stripe k-1's ciphertext in the same asm so AES
-            --  (port 0) and PCLMULQDQ (port 5) overlap. First stripe is
-            --  encrypt-only; last stripe is GHASH-only.
-            declare
-               Pre_RK  : Pre_Swapped_RKs_128;
-               HP      : SPARKTLSCrypto.GHASH_NI.Pre_H_Powers;
-               CB      : Bytes_16 := J0;
-               Ctr_Buf : SPARKTLSCrypto.AES_NI.Bytes_64;
-               Pos     : N32 := 0;
-            begin
-               Pre_Swap_RKs_128 (RK, Pre_RK);
-               SPARKTLSCrypto.GHASH_NI.Compute_H_Powers (H, HP);
-
-               --  Stripe 0: encrypt only (no previous stripe to GHASH).
-               Build_Ctr_Block_4 (CB, Ctr_Buf);
-               Cipher_4x_128_PreSw_XOR
-                 (Buf (Base + Pos .. Base + Pos + 63), Ctr_Buf, Pre_RK);
-               Pos := Pos + 64;
-
-               --  Stripes 1..N-1: pipelined encrypt + GHASH-of-prev.
-               while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 64 and Pos mod 16 = 0
-                     and Pos >= 64);
-                  Build_Ctr_Block_4 (CB, Ctr_Buf);
-                  --  Pass a 128-byte window: bytes 0..63 are the
-                  --  previous-stripe ciphertext (GHASH), bytes 64..127
-                  --  are the new plaintext encrypted in place.
-                  Encrypt_GHASH_Pipelined_4_128
-                    (Buf      => Buf (Base + Pos - 64 .. Base + Pos + 63),
-                     S        => S,
-                     Counter  => Ctr_Buf,
-                     Pre_RK   => Pre_RK,
-                     H_Powers => HP);
-                  Pos := Pos + 64;
-               end loop;
-
-               --  Tail GHASH: the last full stripe was encrypted but
-               --  not yet GHASHed by the pipelined loop.
-               SPARKTLSCrypto.GHASH_NI.GHASH_4_Blocks
-                 (S, Buf (Base + Pos - 64 .. Base + Pos - 1), HP);
-
-               --  < 64 bytes left: per-block CTR encrypt + GHASH.
-               if Pos < Buf_Len then
-                  AES_CTR_128_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         elsif Have_HW and then Buf_Len >= 64 then
-            --  1 stripe only: use the non-pipelined fused path.
-            declare
-               Pre_RK  : Pre_Swapped_RKs_128;
-               HP      : SPARKTLSCrypto.GHASH_NI.Pre_H_Powers;
-               CB      : Bytes_16 := J0;
-               Ctr_Buf : SPARKTLSCrypto.AES_NI.Bytes_64;
-               Pos     : N32 := 0;
-            begin
-               Pre_Swap_RKs_128 (RK, Pre_RK);
-               SPARKTLSCrypto.GHASH_NI.Compute_H_Powers (H, HP);
-               while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 64 and Pos mod 16 = 0);
-                  Build_Ctr_Block_4 (CB, Ctr_Buf);
-                  Encrypt_GCM_Stripe_4_128
-                    (Buf (Base + Pos .. Base + Pos + 63),
-                     S, Ctr_Buf, Pre_RK, HP);
-                  Pos := Pos + 64;
-               end loop;
-               if Pos < Buf_Len then
-                  AES_CTR_128_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         else
-            --  Non-fused fallback: encrypt then GHASH separately.
-            --  Guard empty Buf — the helpers require Buf'Length > 0,
-            --  but a zero-length plaintext is a valid GCM input
-            --  (degenerates to GMAC-of-AAD).
-            if Buf_Len > 0 then
-               AES_CTR_128_InPlace (Buf, RK, J0);
-               GHASH_Bytes (S, H, Buf);
-            end if;
-         end if;
-      end;
+      --  Encrypt then GHASH. Guard empty Buf — the helpers require
+      --  Buf'Length > 0, but a zero-length plaintext is a valid GCM input
+      --  (degenerates to GMAC-of-AAD).
+      if Buf'Length > 0 then
+         AES_CTR_128_InPlace (Buf, RK, J0);
+         GHASH_Bytes (S, H, Buf);
+      end if;
 
       for I in 0 .. 7 loop
          Lengths (N32 (I)) :=
@@ -815,125 +617,10 @@ is
          GHASH_Bytes (S, H, AAD);
       end if;
 
-      declare
-         use SPARKTLSCrypto.AES_NI;
-         Buf_Len : constant N32 := N32 (Buf'Length);
-         Base    : constant N32 := Buf'First;
-         Have_HW : constant Boolean :=
-            SPARKTLSCrypto.AES_NI.Has_AESNI
-            and then SPARKTLSCrypto.GHASH_NI.Has_PCLMULQDQ;
-      begin
-         if Have_HW
-            and then SPARKTLSCrypto.AES_GCM_AVX512.Has_AVX512_AES_GCM
-            and then Buf_Len >= 256
-         then
-            --  AVX-512 VAES + VPCLMULQDQ-zmm tier (AES-256 variant).
-            declare
-               Pre_RK  : Pre_Swapped_RKs_256;
-               HP_16   : SPARKTLSCrypto.AES_GCM_AVX512.Pre_H_Powers_16;
-               CB      : Bytes_16 := J0;
-               Ctr_256 : SPARKTLSCrypto.AES_GCM_AVX512.Bytes_256;
-               Pos     : N32 := 0;
-            begin
-               Pre_Swap_RKs_256 (RK, Pre_RK);
-               SPARKTLSCrypto.AES_GCM_AVX512.Compute_H_Powers_16 (H, HP_16);
-
-               while Buf_Len >= 256 and then Pos <= Buf_Len - 256 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 256 and Pos mod 16 = 0);
-                  SPARKTLSCrypto.AES_GCM_AVX512.Build_Ctr_Block_16
-                    (CB, Ctr_256);
-                  SPARKTLSCrypto.AES_GCM_AVX512.Cipher_16x_256_VAES_XOR
-                    (Buf (Base + Pos .. Base + Pos + 255),
-                     Ctr_256, Pre_RK);
-                  SPARKTLSCrypto.AES_GCM_AVX512.GHASH_16_Blocks
-                    (S, Buf (Base + Pos .. Base + Pos + 255), HP_16);
-                  Pos := Pos + 256;
-               end loop;
-
-               if Pos < Buf_Len then
-                  AES_CTR_256_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         elsif Have_HW and then Buf_Len >= 128 then
-            declare
-               Pre_RK  : Pre_Swapped_RKs_256;
-               HP      : SPARKTLSCrypto.GHASH_NI.Pre_H_Powers;
-               CB      : Bytes_16 := J0;
-               Ctr_Buf : SPARKTLSCrypto.AES_NI.Bytes_64;
-               Pos     : N32 := 0;
-            begin
-               Pre_Swap_RKs_256 (RK, Pre_RK);
-               SPARKTLSCrypto.GHASH_NI.Compute_H_Powers (H, HP);
-
-               --  Stripe 0: encrypt only.
-               Build_Ctr_Block_4 (CB, Ctr_Buf);
-               Cipher_4x_256_PreSw_XOR
-                 (Buf (Base + Pos .. Base + Pos + 63), Ctr_Buf, Pre_RK);
-               Pos := Pos + 64;
-
-               --  Stripes 1..N-1: pipelined.
-               while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 64 and Pos mod 16 = 0
-                     and Pos >= 64);
-                  Build_Ctr_Block_4 (CB, Ctr_Buf);
-                  Encrypt_GHASH_Pipelined_4_256
-                    (Buf      => Buf (Base + Pos - 64 .. Base + Pos + 63),
-                     S        => S,
-                     Counter  => Ctr_Buf,
-                     Pre_RK   => Pre_RK,
-                     H_Powers => HP);
-                  Pos := Pos + 64;
-               end loop;
-
-               --  Tail GHASH for the last stripe.
-               SPARKTLSCrypto.GHASH_NI.GHASH_4_Blocks
-                 (S, Buf (Base + Pos - 64 .. Base + Pos - 1), HP);
-
-               if Pos < Buf_Len then
-                  AES_CTR_256_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         elsif Have_HW and then Buf_Len >= 64 then
-            declare
-               Pre_RK  : Pre_Swapped_RKs_256;
-               HP      : SPARKTLSCrypto.GHASH_NI.Pre_H_Powers;
-               CB      : Bytes_16 := J0;
-               Ctr_Buf : SPARKTLSCrypto.AES_NI.Bytes_64;
-               Pos     : N32 := 0;
-            begin
-               Pre_Swap_RKs_256 (RK, Pre_RK);
-               SPARKTLSCrypto.GHASH_NI.Compute_H_Powers (H, HP);
-               while Buf_Len >= 64 and then Pos <= Buf_Len - 64 loop
-                  pragma Loop_Invariant
-                    (Pos <= Buf_Len - 64 and Pos mod 16 = 0);
-                  Build_Ctr_Block_4 (CB, Ctr_Buf);
-                  Encrypt_GCM_Stripe_4_256
-                    (Buf (Base + Pos .. Base + Pos + 63),
-                     S, Ctr_Buf, Pre_RK, HP);
-                  Pos := Pos + 64;
-               end loop;
-               if Pos < Buf_Len then
-                  AES_CTR_256_InPlace
-                    (Buf (Base + Pos .. Buf'Last), RK, CB);
-                  GHASH_Bytes
-                    (S, H, Buf (Base + Pos .. Buf'Last));
-               end if;
-            end;
-         else
-            if Buf_Len > 0 then
-               AES_CTR_256_InPlace (Buf, RK, J0);
-               GHASH_Bytes (S, H, Buf);
-            end if;
-         end if;
-      end;
+      if Buf'Length > 0 then
+         AES_CTR_256_InPlace (Buf, RK, J0);
+         GHASH_Bytes (S, H, Buf);
+      end if;
 
       for I in 0 .. 7 loop
          Lengths (N32 (I)) :=
@@ -1026,40 +713,11 @@ is
    end Verify_Empty_Ciphertext_256;
 
 
-   --  H^32 .. H^1, each byte-reversed, descending, 16 bytes apiece: the
-   --  table the VAES stripe kernels read (AES_GCM_AVX512.Pre_H_Powers_32;
-   --  its last 256 bytes are the sixteen-power Pre_H_Powers_16 table).
-   --  The loop runs a fixed 32 times, one multiply each; the last
-   --  product is unused.
-   procedure Compute_H_Powers_32 (H : in Bytes_16; Powers : out Byte_Seq)
-   with Pre => Powers'First = 0 and Powers'Last = 511
-   is
-      Power : Bytes_16 := H;
-   begin
-      Powers := (others => 0);
-      for K in reverse N32 range 0 .. 31 loop
-         for I in N32 range 0 .. 15 loop
-            Powers (16 * K + I) := Power (15 - I);
-         end loop;
-         Power := GF128_Mul (Power, H);
-      end loop;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      SPARKNaCl.Sanitize (Byte_Seq (Power));
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
-   end Compute_H_Powers_32;
-
    procedure Clear (Context : out Prepared_Key) is
    begin
       SPARKNaCl.Sanitize (Byte_Seq (Context.Raw_Key));
-      SPARKNaCl.Sanitize (Context.Rounds);
-      SPARKNaCl.Sanitize (Byte_Seq (Context.H));
-      SPARKNaCl.Sanitize (Context.Powers_4);
-      SPARKNaCl.Sanitize (Context.Powers_32);
       Context.Ready := False;
       Context.Is_256 := False;
-      Context.Hardware := False;
    end Clear;
 
    procedure Prepare_128
@@ -1068,23 +726,6 @@ is
    begin
       Clear (Context);
       Context.Raw_Key (0 .. 15) := AES.Serialize (K);
-      Context.Hardware := AES_NI.Has_AESNI and GHASH_NI.Has_PCLMULQDQ;
-      if Context.Hardware then
-         declare
-            RK : AES.AES128_Round_Keys := AES.Key_Expansion (K);
-         begin
-            AES_NI.Pre_Swap_RKs_128 (RK, Context.Rounds (0 .. 175));
-            AES_NI.Cipher_128_PreSw
-              (Context.H, Bytes_16'(others => 0), Context.Rounds (0 .. 175));
-            AES.Sanitize (RK);
-         end;
-         GHASH_NI.Compute_H_Powers (Context.H, Context.Powers_4);
-         if AES_GCM_AVX512.Has_AVX512_AES_GCM
-           or AES_GCM_AVX2.Has_VAES_AVX2
-         then
-            Compute_H_Powers_32 (Context.H, Context.Powers_32);
-         end if;
-      end if;
       Context.Ready := True;
    end Prepare_128;
 
@@ -1095,65 +736,8 @@ is
       Clear (Context);
       Context.Raw_Key := AES.Serialize (K);
       Context.Is_256 := True;
-      Context.Hardware := AES_NI.Has_AESNI and GHASH_NI.Has_PCLMULQDQ;
-      if Context.Hardware then
-         declare
-            RK : AES.AES256_Round_Keys := AES.Key_Expansion (K);
-         begin
-            AES_NI.Pre_Swap_RKs_256 (RK, Context.Rounds);
-            AES_NI.Cipher_256_PreSw
-              (Context.H, Bytes_16'(others => 0), Context.Rounds);
-            AES.Sanitize (RK);
-         end;
-         GHASH_NI.Compute_H_Powers (Context.H, Context.Powers_4);
-         if AES_GCM_AVX512.Has_AVX512_AES_GCM
-           or AES_GCM_AVX2.Has_VAES_AVX2
-         then
-            Compute_H_Powers_32 (Context.H, Context.Powers_32);
-         end if;
-      end if;
       Context.Ready := True;
    end Prepare_256;
-
-   procedure Prepared_Cipher
-     (Block : out Bytes_16; Input : Bytes_16; Context : Prepared_Key)
-   with Pre => Is_Prepared (Context) and Context.Hardware
-   is
-   begin
-      if Context.Is_256 then
-         AES_NI.Cipher_256_PreSw (Block, Input, Context.Rounds);
-      else
-         AES_NI.Cipher_128_PreSw (Block, Input, Context.Rounds (0 .. 175));
-      end if;
-   end Prepared_Cipher;
-
-   procedure Prepared_GHASH
-     (S : in out Bytes_16; Context : Prepared_Key; Buf : Byte_Seq)
-   with Pre => Is_Prepared (Context) and Context.Hardware and Buf'Last < N32'Last
-   is
-      Pos : N32 := 0;
-      Block : Bytes_16;
-      Count : N32;
-      Len : constant N32 := N32 (Buf'Length);
-   begin
-      while Len >= 64 and then Pos <= Len - 64 loop
-         pragma Loop_Invariant (Pos <= Len and Pos mod 64 = 0);
-         GHASH_NI.GHASH_4_Blocks
-           (S, Buf (Buf'First + Pos .. Buf'First + Pos + 63),
-            Context.Powers_4);
-         Pos := Pos + 64;
-      end loop;
-      while Pos < Len loop
-         pragma Loop_Invariant (Pos <= Len);
-         Count := N32'Min (16, Len - Pos);
-         Block := (others => 0);
-         Block (0 .. Count - 1) :=
-           Buf (Buf'First + Pos .. Buf'First + Pos + Count - 1);
-         XOR_Block (S, Block);
-         S := GF128_Mul (S, Context.H);
-         Pos := Pos + Count;
-      end loop;
-   end Prepared_GHASH;
 
    procedure Encrypt_Prepared
      (Buf     : in out Byte_Seq;
@@ -1162,156 +746,22 @@ is
       Context : in Prepared_Key;
       AAD     : in Byte_Seq)
    is
-      S       : Bytes_16 := (others => 0);
-      CB      : Bytes_16 := (others => 0);
-      EJ0     : Bytes_16;
-      Stream  : Bytes_16;
-      Lengths : Bytes_16 := (others => 0);
-      Ctr_256 : AES_GCM_AVX512.Bytes_256;
-      Ctr_64  : AES_NI.Bytes_64;
-      Pos     : N32 := 0;
-      Count   : N32;
-      Len     : constant N32 := N32 (Buf'Length);
-      Base    : constant N32 := Buf'First;
-      AAD_Bits : constant Unsigned_64 := Unsigned_64 (AAD'Length) * 8;
-      Buf_Bits : constant Unsigned_64 := Unsigned_64 (Buf'Length) * 8;
    begin
-      if not Context.Hardware then
-         if Context.Is_256 then
-            declare
-               K : AES.AES256_Key := AES.Construct (Context.Raw_Key);
-            begin
-               Encrypt_InPlace_256 (Buf, Tag, N, K, AAD);
-               AES.Sanitize (K);
-            end;
-         else
-            declare
-               K : AES.AES128_Key := AES.Construct (Context.Raw_Key (0 .. 15));
-            begin
-               Encrypt_InPlace (Buf, Tag, N, K, AAD);
-               AES.Sanitize (K);
-            end;
-         end if;
-         return;
+      if Context.Is_256 then
+         declare
+            K : AES.AES256_Key := AES.Construct (Context.Raw_Key);
+         begin
+            Encrypt_InPlace_256 (Buf, Tag, N, K, AAD);
+            AES.Sanitize (K);
+         end;
+      else
+         declare
+            K : AES.AES128_Key := AES.Construct (Context.Raw_Key (0 .. 15));
+         begin
+            Encrypt_InPlace (Buf, Tag, N, K, AAD);
+            AES.Sanitize (K);
+         end;
       end if;
-
-      CB (0 .. 11) := N;
-      CB (15) := 1;
-      Prepared_Cipher (EJ0, CB, Context);
-      Increment_Counter (CB);
-      Prepared_GHASH (S, Context, AAD);
-
-      if AES_GCM_AVX512.Has_AVX512_AES_GCM and then Len >= 256 then
-         while Len >= 256 and then Pos <= Len - 256 loop
-            pragma Loop_Invariant (Pos <= Len and Pos mod 256 = 0);
-            AES_GCM_AVX512.Build_Ctr_Block_16 (CB, Ctr_256);
-            if Context.Is_256 then
-               AES_GCM_AVX512.Encrypt_GCM_Stripe_16_256
-                 (Buf (Base + Pos .. Base + Pos + 255), S, Ctr_256,
-                  Context.Rounds, Context.Powers_32 (256 .. 511));
-            else
-               AES_GCM_AVX512.Encrypt_GCM_Stripe_16_128
-                 (Buf (Base + Pos .. Base + Pos + 255), S, Ctr_256,
-                  Context.Rounds (0 .. 175), Context.Powers_32 (256 .. 511));
-            end if;
-            Pos := Pos + 256;
-         end loop;
-      elsif AES_GCM_AVX2.Has_VAES_AVX2 and then Len >= 256 then
-         --  VAES on ymm, sixteen blocks per stripe, pipelined like the
-         --  AES-NI path below: encrypt stripe k while authenticating the
-         --  ciphertext of stripe k-1, then authenticate the last stripe.
-         if Context.Is_256 then
-            AES_GCM_AVX2.Encrypt_CTR_16_256
-              (Buf (Base .. Base + 255), CB, Context.Rounds);
-         else
-            AES_GCM_AVX2.Encrypt_CTR_16_128
-              (Buf (Base .. Base + 255), CB, Context.Rounds (0 .. 175));
-         end if;
-         Pos := 256;
-         while Len - Pos >= 256 loop
-            pragma Loop_Invariant
-              (Pos >= 256 and Pos <= Len and Pos mod 256 = 0);
-            if Context.Is_256 then
-               AES_GCM_AVX2.Encrypt_GHASH_Pipelined_16_256
-                 (Buf (Base + Pos - 256 .. Base + Pos + 255), S, CB,
-                  Context.Rounds, Context.Powers_32 (256 .. 511));
-            else
-               AES_GCM_AVX2.Encrypt_GHASH_Pipelined_16_128
-                 (Buf (Base + Pos - 256 .. Base + Pos + 255), S, CB,
-                  Context.Rounds (0 .. 175), Context.Powers_32 (256 .. 511));
-            end if;
-            Pos := Pos + 256;
-         end loop;
-         AES_GCM_AVX2.GHASH_16_Blocks
-           (Buf (Base + Pos - 256 .. Base + Pos - 1), S,
-            Context.Powers_32 (256 .. 511));
-      elsif Len >= 128 then
-         --  Keep the existing AES-NI pipeline: encrypt stripe k while
-         --  authenticating stripe k-1. Only key preparation is hoisted.
-         AES_NI.Build_Ctr_Block_4 (CB, Ctr_64);
-         if Context.Is_256 then
-            AES_NI.Cipher_4x_256_PreSw_XOR
-              (Buf (Base .. Base + 63), Ctr_64, Context.Rounds);
-         else
-            AES_NI.Cipher_4x_128_PreSw_XOR
-              (Buf (Base .. Base + 63), Ctr_64, Context.Rounds (0 .. 175));
-         end if;
-         Pos := 64;
-         while Pos <= Len - 64 loop
-            pragma Loop_Invariant (Pos >= 64 and Pos <= Len and Pos mod 64 = 0);
-            AES_NI.Build_Ctr_Block_4 (CB, Ctr_64);
-            if Context.Is_256 then
-               AES_NI.Encrypt_GHASH_Pipelined_4_256
-                 (Buf (Base + Pos - 64 .. Base + Pos + 63), S, Ctr_64,
-                  Context.Rounds, Context.Powers_4);
-            else
-               AES_NI.Encrypt_GHASH_Pipelined_4_128
-                 (Buf (Base + Pos - 64 .. Base + Pos + 63), S, Ctr_64,
-                  Context.Rounds (0 .. 175), Context.Powers_4);
-            end if;
-            Pos := Pos + 64;
-         end loop;
-         GHASH_NI.GHASH_4_Blocks
-           (S, Buf (Base + Pos - 64 .. Base + Pos - 1), Context.Powers_4);
-      end if;
-
-      --  Reuse the existing four-block fused kernels for the remaining
-      --  stripes (or the whole record on non-AVX512 hardware).
-      while Len >= 64 and then Pos <= Len - 64 loop
-         pragma Loop_Invariant (Pos <= Len and Pos mod 64 = 0);
-         AES_NI.Build_Ctr_Block_4 (CB, Ctr_64);
-         if Context.Is_256 then
-            AES_NI.Encrypt_GCM_Stripe_4_256
-              (Buf (Base + Pos .. Base + Pos + 63), S, Ctr_64,
-               Context.Rounds, Context.Powers_4);
-         else
-            AES_NI.Encrypt_GCM_Stripe_4_128
-              (Buf (Base + Pos .. Base + Pos + 63), S, Ctr_64,
-               Context.Rounds (0 .. 175), Context.Powers_4);
-         end if;
-         Pos := Pos + 64;
-      end loop;
-      while Pos < Len loop
-         pragma Loop_Invariant (Pos <= Len);
-         Count := N32'Min (16, Len - Pos);
-         Prepared_Cipher (Stream, CB, Context);
-         Increment_Counter (CB);
-         for I in N32 range 0 .. Count - 1 loop
-            Buf (Base + Pos + I) := Buf (Base + Pos + I) xor Stream (I);
-         end loop;
-         Prepared_GHASH
-           (S, Context, Buf (Base + Pos .. Base + Pos + Count - 1));
-         Pos := Pos + Count;
-      end loop;
-      for I in 0 .. 7 loop
-         Lengths (N32 (I)) := Byte (Shift_Right (AAD_Bits, (7 - I) * 8) and 255);
-         Lengths (N32 (I + 8)) := Byte (Shift_Right (Buf_Bits, (7 - I) * 8) and 255);
-      end loop;
-      XOR_Block (S, Lengths);
-      S := GF128_Mul (S, Context.H);
-      Tag := S;
-      XOR_Block (Tag, EJ0);
-      SPARKNaCl.Sanitize (Byte_Seq (Stream));
    end Encrypt_Prepared;
 
    ----------------------------------------------------------------------------
@@ -1447,128 +897,6 @@ is
       pragma Warnings (GNATprove, On, "statement has no effect");
    end Portable_Decrypt;
 
-   --  The accelerated path: stitched stripes of 16 blocks (VAES on zmm or
-   --  ymm), then 4 blocks (AES-NI), then single blocks. Every stripe
-   --  GHASHes its ciphertext before overwriting it, so the tag covers the
-   --  ciphertext as received.
-   procedure Hardware_Decrypt
-     (Buf      : in out Byte_Seq;
-      Computed :    out Bytes_16;
-      N        : in     Bytes_12;
-      Context  : in     Prepared_Key;
-      AAD      : in     Byte_Seq)
-   with Pre => Is_Prepared (Context) and Context.Hardware
-               and AAD'First = 0 and Buf'Last < N32'Last
-               and AAD'Last < N32'Last
-   is
-      S      : Bytes_16 := (others => 0);
-      CB     : Bytes_16 := (others => 0);
-      EJ0    : Bytes_16;
-      Stream : Bytes_16;
-      Block  : Bytes_16;
-      Pos    : N32 := 0;
-      Count  : N32;
-      Len    : constant N32 := N32 (Buf'Length);
-      --  The bounds of an empty Buf need not lie in N32; Base is used only
-      --  when Buf is not empty.
-      Base   : constant N32 := (if Buf'Length = 0 then 0 else Buf'First);
-   begin
-      CB (0 .. 11) := N;
-      CB (15) := 1;
-      Prepared_Cipher (EJ0, CB, Context);
-      Increment_Counter (CB);
-      Prepared_GHASH (S, Context, AAD);
-
-      if AES_GCM_AVX512.Has_AVX512_AES_GCM then
-         while Len - Pos >= 512 loop
-            pragma Loop_Invariant (Pos <= Len);
-            if Context.Is_256 then
-               AES_GCM_AVX512.Decrypt_GCM_Stripe_32_256
-                 (Buf (Base + Pos .. Base + Pos + 511), S, CB,
-                  Context.Rounds, Context.Powers_32);
-            else
-               AES_GCM_AVX512.Decrypt_GCM_Stripe_32_128
-                 (Buf (Base + Pos .. Base + Pos + 511), S, CB,
-                  Context.Rounds (0 .. 175), Context.Powers_32);
-            end if;
-            Pos := Pos + 512;
-         end loop;
-         while Len - Pos >= 256 loop
-            pragma Loop_Invariant (Pos <= Len);
-            if Context.Is_256 then
-               AES_GCM_AVX512.Decrypt_GCM_Stripe_16_256
-                 (Buf (Base + Pos .. Base + Pos + 255), S, CB,
-                  Context.Rounds, Context.Powers_32 (256 .. 511));
-            else
-               AES_GCM_AVX512.Decrypt_GCM_Stripe_16_128
-                 (Buf (Base + Pos .. Base + Pos + 255), S, CB,
-                  Context.Rounds (0 .. 175), Context.Powers_32 (256 .. 511));
-            end if;
-            Pos := Pos + 256;
-         end loop;
-      elsif AES_GCM_AVX2.Has_VAES_AVX2 then
-         while Len - Pos >= 256 loop
-            pragma Loop_Invariant (Pos <= Len);
-            if Context.Is_256 then
-               AES_GCM_AVX2.Decrypt_GCM_Stripe_16_256
-                 (Buf (Base + Pos .. Base + Pos + 255), S, CB,
-                  Context.Rounds, Context.Powers_32 (256 .. 511));
-            else
-               AES_GCM_AVX2.Decrypt_GCM_Stripe_16_128
-                 (Buf (Base + Pos .. Base + Pos + 255), S, CB,
-                  Context.Rounds (0 .. 175), Context.Powers_32 (256 .. 511));
-            end if;
-            Pos := Pos + 256;
-         end loop;
-      end if;
-
-      while Len - Pos >= 64 loop
-         pragma Loop_Invariant (Pos <= Len);
-         if Context.Is_256 then
-            AES_NI.Decrypt_GCM_Stripe_4_256
-              (Buf (Base + Pos .. Base + Pos + 63), S, CB,
-               Context.Rounds, Context.Powers_4);
-         else
-            AES_NI.Decrypt_GCM_Stripe_4_128
-              (Buf (Base + Pos .. Base + Pos + 63), S, CB,
-               Context.Rounds (0 .. 175), Context.Powers_4);
-         end if;
-         Pos := Pos + 64;
-      end loop;
-
-      --  At most three full blocks and one partial block remain. Each is
-      --  GHASHed (zero-padded) before it is decrypted.
-      while Pos < Len loop
-         pragma Loop_Invariant (Pos < Len);
-         Count := N32'Min (16, Len - Pos);
-         Block := (others => 0);
-         Block (0 .. Count - 1) :=
-           Buf (Base + Pos .. Base + Pos + Count - 1);
-         XOR_Block (S, Block);
-         S := GF128_Mul (S, Context.H);
-         Prepared_Cipher (Stream, CB, Context);
-         Increment_Counter (CB);
-         for I in N32 range 0 .. Count - 1 loop
-            Buf (Base + Pos + I) := Buf (Base + Pos + I) xor Stream (I);
-         end loop;
-         Pos := Pos + Count;
-      end loop;
-
-      GHASH_Lengths (S, Context.H, N32 (AAD'Length), Len);
-      Computed := S;
-      XOR_Block (Computed, EJ0);
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      SPARKNaCl.Sanitize (Byte_Seq (Stream));
-      SPARKNaCl.Sanitize (Byte_Seq (Block));
-      --  S xor EJ0 is the expected tag: wipe both, as Decrypt_Prepared
-      --  wipes Computed.
-      SPARKNaCl.Sanitize (Byte_Seq (S));
-      SPARKNaCl.Sanitize (Byte_Seq (EJ0));
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
-   end Hardware_Decrypt;
-
    procedure Decrypt_Prepared
      (Buf     : in out Byte_Seq;
       Status  :    out Boolean;
@@ -1580,23 +908,12 @@ is
       Computed : Bytes_16;
       Mask     : Byte;
    begin
-      --  Context.Hardware is fixed at preparation from CPUID: public.
-      if Context.Hardware then
-         Hardware_Decrypt (Buf, Computed, N, Context, AAD);
-      else
-         Portable_Decrypt (Buf, Computed, N, Context, AAD);
-      end if;
+      Portable_Decrypt (Buf, Computed, N, Context, AAD);
 
       --  Release the plaintext or zeros: one pass over the whole buffer
       --  either way, no branch on the comparison.
       Mask := Tag_Mask (Computed, Tag);
-      if Context.Hardware and AES_GCM_AVX2.Has_VAES_AVX2 then
-         AES_GCM_AVX2.Mask_Bytes (Buf, Mask);
-      elsif Context.Hardware then
-         AES_NI.Mask_Bytes (Buf, Mask);
-      else
-         Mask_Portable (Buf, Mask);
-      end if;
+      Mask_Portable (Buf, Mask);
       Status := Mask = 16#FF#;
       pragma Warnings (GNATprove, Off, "statement has no effect");
       pragma Warnings (GNATprove, Off, "*is set by*");

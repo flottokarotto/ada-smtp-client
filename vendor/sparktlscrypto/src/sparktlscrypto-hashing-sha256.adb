@@ -1,7 +1,6 @@
---  SPARKTLS SHA-256 — SHA-NI hardware acceleration with software fallback
+--  SPARKTLS SHA-256 — Pure SPARK software implementation
 
 with Interfaces;              use Interfaces;
-with SPARKTLSCrypto.Hashing.SHA256.NI;
 package body SPARKTLSCrypto.Hashing.SHA256 with
    SPARK_Mode => On
 is
@@ -13,8 +12,7 @@ is
         Pre => Data'Last >= 63 and then Data'First <= Pos
                and then Pos <= Data'Last - 63;
 
-   function Has_HW_Accel return Boolean is
-     (SPARKTLSCrypto.Hashing.SHA256.NI.Has_SHA_NI);
+   function Has_HW_Accel return Boolean is (False);
 
    ----------------------------------------------------------------------------
    --  Helpers
@@ -90,13 +88,10 @@ is
    with Pre => Data'Last >= 3 and then Pos >= Data'First
                and then Pos <= Data'Last - 3;
 
-   procedure Process_Block_SW
+   procedure Process_Block
      (S    : in out State_Array;
       Data : Byte_Seq;
       Pos  : N32)
-   with Global => null, Always_Terminates,
-        Pre => Data'Last >= 63 and then Data'First <= Pos
-               and then Pos <= Data'Last - 63
    is
       A : Unsigned_32 := S (0);
       B : Unsigned_32 := S (1);
@@ -143,16 +138,6 @@ is
       S (5) := S (5) + F;
       S (6) := S (6) + G;
       S (7) := S (7) + H;
-   end Process_Block_SW;
-
-   procedure Process_Block (S : in out State_Array; Data : Byte_Seq; Pos : N32)
-   is
-   begin
-      if SPARKTLSCrypto.Hashing.SHA256.NI.Has_SHA_NI then
-         SPARKTLSCrypto.Hashing.SHA256.NI.Process_Block (S, Data, Pos);
-      else
-         Process_Block_SW (S, Data, Pos);
-      end if;
    end Process_Block;
 
    procedure State_To_Digest (Output : out Digest; S : State_Array) is

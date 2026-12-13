@@ -130,9 +130,7 @@ is
 
    --  Montgomery multiplication: Result = (A * B * R^-1) mod M
    --  M0I is -M^(-1) mod 2^64.
-   --  Dispatches to the BMI2/ADX tier (SPARKTLSCrypto.BigNat64_ADX) when
-   --  the CPU has it and M.Len is a multiple of four, otherwise runs
-   --  Monty_Mul_Portable. Both produce the same words for every input.
+   --  Word-by-word CIOS with one final constant-time conditional subtraction.
    procedure Monty_Mul
      (Result : out Big_Nat;
       A, B   : in  Big_Nat;
@@ -142,25 +140,13 @@ is
                and M.Len > 0,
         Post => Result.Len = M.Len;
 
-   --  Result = (A * A * R^-1) mod M. The BMI2/ADX tier has a dedicated
-   --  squaring (fewer products); otherwise Monty_Mul_Portable (A, A).
+   --  Result = (A * A * R^-1) mod M.
    procedure Monty_Sqr
      (Result : out Big_Nat;
       A      : in  Big_Nat;
       M      : in  Big_Nat;
       M0I    : in  Word)
    with Pre => A.Len = M.Len and M.Len > 0,
-        Post => Result.Len = M.Len;
-
-   --  The proven SPARK implementation, always available. Word-by-word
-   --  CIOS with one final constant-time conditional subtraction.
-   procedure Monty_Mul_Portable
-     (Result : out Big_Nat;
-      A, B   : in  Big_Nat;
-      M      : in  Big_Nat;
-      M0I    : in  Word)
-   with Pre => A.Len = M.Len and B.Len = M.Len
-               and M.Len > 0,
         Post => Result.Len = M.Len;
 
    --  Convert to Montgomery domain: A * R mod M (bit-by-bit doubling;

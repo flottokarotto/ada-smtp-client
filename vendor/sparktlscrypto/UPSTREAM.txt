@@ -1,6 +1,6 @@
 Package:       sparktlscrypto
-Repository:    https://github.com/flottokarotto/SPARKTLSCrypto.git (branch feat/portable-non-x86-and-u128, upstream PR #21)
+Repository:    https://github.com/flottokarotto/SPARKTLSCrypto.git (branch simple)
 Version:       0.0.1
-Commit:        79cbc00fac8088e94f84e592d02f03eac89f0f9b
+Commit:        b0c171b4fac04e35ab170db39d51d1f81be7f4b6
 License:       BSD-3-Clause
-Local-Changes: Added static config/sparktlscrypto_config.gpr (no Alire); defaulted SPARKTLSCRYPTO_ASM to "disabled" (pure-Ada portable mode).
+Local-Changes: Added static config/sparktlscrypto_config.gpr (no Alire).

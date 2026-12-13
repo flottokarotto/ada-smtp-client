@@ -2,11 +2,7 @@
 
 with SPARKNaCl.Stream;
 with SPARKNaCl.MAC;
-with SPARKNaCl.Core;
 with SPARKTLSCrypto.Poly1305;
-with SPARKTLSCrypto.Poly1305_AVX512;
-with SPARKTLSCrypto.Poly1305_AVX512_IFMA;
-with SPARKTLSCrypto.ChaCha20_AVX512;
 
 package body SPARKTLSCrypto.ChaCha20_Poly1305 with
    SPARK_Mode => On
@@ -102,73 +98,20 @@ is
       SPARKNaCl.Stream.ChaCha20_IETF (OTK_Bytes, N, K, 0);
       SPARKNaCl.MAC.Construct (OTK, OTK_Bytes);
 
-      --  Keystream XOR, in place. AVX-512 path: whole 1 KB blocks through the
-      --  vector core, the tail through the scalar stream via a small
-      --  temporary. Scalar path: the stream routine needs distinct source and
-      --  destination, so it reads a copy (that path is the slow one anyway).
-      if SPARKTLSCrypto.ChaCha20_AVX512.Has_AVX512_ChaCha20
-         and then Buf'Length >= 1024
-      then
-         declare
-            Pos         : N32 := 0;
-            Counter     : Unsigned_32 := 1;
-            Total       : constant N32 := N32 (Buf'Length);
-            Bulk_Last   : constant N32 := (Total / 1024) * 1024;
-            Key_Bytes   : constant Bytes_32 := SPARKNaCl.Core.Serialize (K);
-            Nonce_Bytes : constant Bytes_12 := Bytes_12 (N);
-         begin
-            while Pos < Bulk_Last loop
-               pragma Loop_Invariant
-                 (Pos >= 0
-                  and Pos < Bulk_Last
-                  and Pos mod 1024 = 0
-                  and Bulk_Last <= Total
-                  and Pos + 1023 <= Buf'Last);
-               SPARKTLSCrypto.ChaCha20_AVX512.Encrypt_1024_InPlace
-                 (Buf     => Buf (Pos .. Pos + 1023),
-                  K       => Key_Bytes,
-                  N       => Nonce_Bytes,
-                  Counter => Counter);
-               Pos := Pos + 1024;
-               Counter := Counter + 16;
-            end loop;
-
-            if Pos < Total then
-               declare
-                  Tail_Len    : constant N32 := Total - Pos;
-                  Tail_Plain  : constant Byte_Seq (0 .. Tail_Len - 1) :=
-                                   Buf (Pos .. Total - 1);
-                  Tail_Cipher : Byte_Seq (0 .. Tail_Len - 1);
-               begin
-                  SPARKNaCl.Stream.ChaCha20_IETF_Xor
-                    (C => Tail_Cipher, M => Tail_Plain,
-                     N => N, K => K, Counter => Counter);
-                  Buf (Pos .. Total - 1) := Tail_Cipher;
-               end;
-            end if;
-         end;
-      else
-         declare
-            Plain : constant Byte_Seq := Buf;
-         begin
-            SPARKNaCl.Stream.ChaCha20_IETF_Xor
-              (C => Buf, M => Plain, N => N, K => K, Counter => 1);
-         end;
-      end if;
+      --  Keystream XOR, in place (scalar stream needs distinct source and
+      --  destination, so it reads a copy).
+      declare
+         Plain : constant Byte_Seq := Buf;
+      begin
+         SPARKNaCl.Stream.ChaCha20_IETF_Xor
+           (C => Buf, M => Plain, N => N, K => K, Counter => 1);
+      end;
 
       --  RFC 8439 2.8: Poly1305 over pad16(AAD) || pad16(C) || len(AAD) || len(C).
       declare
          Auth_Msg : constant Byte_Seq := Gen_Auth_Msg (Buf, AAD);
       begin
-         if SPARKTLSCrypto.Poly1305_AVX512_IFMA.Has_AVX512_IFMA_Poly1305 then
-            SPARKTLSCrypto.Poly1305_AVX512_IFMA.Onetimeauth
-              (Tag, Auth_Msg, OTK);
-         elsif SPARKTLSCrypto.Poly1305_AVX512.Has_AVX512_Poly1305 then
-            SPARKTLSCrypto.Poly1305_AVX512.Onetimeauth
-              (Tag, Auth_Msg, OTK);
-         else
-            SPARKTLSCrypto.Poly1305.Onetimeauth (Tag, Auth_Msg, OTK);
-         end if;
+         SPARKTLSCrypto.Poly1305.Onetimeauth (Tag, Auth_Msg, OTK);
       end;
    end Encrypt_InPlace;
 

@@ -1,7 +1,5 @@
 with SPARKNaCl;     use SPARKNaCl;
 with SPARKNaCl.AES;
-private with SPARKTLSCrypto.AES_NI;
-private with SPARKTLSCrypto.GHASH_NI;
 
 --  AES-GCM Authenticated Encryption with Associated Data
 --
@@ -243,23 +241,13 @@ private
    procedure Self_Test_With (Flip : in N32; OK : out Boolean);
 
    type Prepared_Key is record
-      Ready    : Boolean := False;
-      Is_256   : Boolean := False;
-      Hardware : Boolean := False;
-      --  Raw key supports the portable fallback. AES128 uses only 0..15.
-      Raw_Key  : Bytes_32 := (others => 0);
-      Rounds   : Byte_Seq (0 .. 239) := (others => 0);
-      H        : Bytes_16 := (others => 0);
-      Powers_4 : Byte_Seq (0 .. 63) := (others => 0);
-      --  H^32 .. H^1 byte-reversed (Compute_H_Powers_32, body) on CPUs
-      --  with a VAES tier; bytes 256 .. 511 are the sixteen-power table.
-      Powers_32 : Byte_Seq (0 .. 511) := (others => 0);
+      Ready   : Boolean := False;
+      Is_256  : Boolean := False;
+      Raw_Key : Bytes_32 := (others => 0);
    end record;
 
    Unprepared_Key : constant Prepared_Key := (others => <>);
 
    function Is_Prepared (Context : Prepared_Key) return Boolean
-   is (Context.Ready
-       and then (if Context.Hardware then
-                    AES_NI.Has_AESNI and then GHASH_NI.Has_PCLMULQDQ));
+   is (Context.Ready);
 end SPARKTLSCrypto.AES_GCM;

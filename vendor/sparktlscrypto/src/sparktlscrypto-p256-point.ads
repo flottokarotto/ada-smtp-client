@@ -71,14 +71,8 @@ is
       Xlen : in     N32)
    with Pre => X'First = 0 and then X'Length <= 40 and then Xlen <= X'Length;
 
-   --  Fixed-base table lookup, dispatching (AVX2 tier or SPARK scan) and
-   --  the SPARK scan alone; visible so tests can compare them.
+   --  Fixed-base table lookup (constant-time SPARK scan).
    procedure Lookup_Fixed
-     (Sel : out SPARKTLSCrypto.P256.Fixed_Base.Affine_Mont;
-      Win : in  SPARKTLSCrypto.P256.Fixed_Base.Window_Index;
-      Mag : in  U32)
-   with Pre => Mag <= 64;
-   procedure Lookup_Fixed_Portable
      (Sel : out SPARKTLSCrypto.P256.Fixed_Base.Affine_Mont;
       Win : in  SPARKTLSCrypto.P256.Fixed_Base.Window_Index;
       Mag : in  U32)

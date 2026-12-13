@@ -8,8 +8,6 @@
 --  The SSA form is preserved for performance (optimal register allocation).
 
 with Interfaces; use Interfaces;
-with SPARKTLSCrypto.CPU;
-with SPARKTLSCrypto.BigNat64_ADX;
 with SPARKTLSCrypto.U128; use SPARKTLSCrypto.U128;
 
 package body SPARKTLSCrypto.Fiat_P256 with
@@ -97,7 +95,7 @@ is
    end Cmovznz_U64;
 
 
-function Mul_Portable (Arg1, Arg2 : FE) return FE is
+function Mul (Arg1, Arg2 : FE) return FE is
    Out1 : FE;
    x1, x2, x3, x4, x5, x6, x7, x8          : Unsigned_64;
    x9, x10, x11, x12, x13, x14, x15, x16    : Unsigned_64;
@@ -248,9 +246,9 @@ begin
 
    Out1 := (x184, x185, x186, x187);
    return Out1;
-end Mul_Portable;
+end Mul;
 
-function Sqr_Portable (Arg1 : FE) return FE is
+function Sqr (Arg1 : FE) return FE is
    Out1 : FE;
    x1, x2, x3, x4, x5, x6, x7, x8             : Unsigned_64;
    x9, x10, x11, x12, x13, x14, x15, x16       : Unsigned_64;
@@ -419,37 +417,7 @@ begin
 
    Out1 := (x184, x185, x186, x187);
    return Out1;
-end Sqr_Portable;
-
-   --  Dispatchers. The tier flag is fixed at elaboration, so the branch
-   --  is not data dependent.
-   function Mul (Arg1, Arg2 : FE) return FE is
-   begin
-      if SPARKTLSCrypto.CPU.Has_BMI2_ADX then
-         declare
-            R : FE;
-         begin
-            SPARKTLSCrypto.BigNat64_ADX.Mont_Mul_P256 (R, Arg1, Arg2);
-            return R;
-         end;
-      else
-         return Mul_Portable (Arg1, Arg2);
-      end if;
-   end Mul;
-
-   function Sqr (Arg1 : FE) return FE is
-   begin
-      if SPARKTLSCrypto.CPU.Has_BMI2_ADX then
-         declare
-            R : FE;
-         begin
-            SPARKTLSCrypto.BigNat64_ADX.Mont_Mul_P256 (R, Arg1, Arg1);
-            return R;
-         end;
-      else
-         return Sqr_Portable (Arg1);
-      end if;
-   end Sqr;
+end Sqr;
 
    --  add: out1 := arg1 + arg2 mod p
    function Add (Arg1, Arg2 : FE) return FE is

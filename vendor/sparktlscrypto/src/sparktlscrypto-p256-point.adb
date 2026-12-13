@@ -2,8 +2,6 @@
 --  Ported from BearSSL's ec_p256_m31.c
 
 with SPARKTLSCrypto.P256.Fixed_Base; use SPARKTLSCrypto.P256.Fixed_Base;
-with SPARKTLSCrypto.P256_Gather_AVX2;
-with SPARKTLSCrypto.CPU;
 
 package body SPARKTLSCrypto.P256.Point with
    SPARK_Mode => On
@@ -417,10 +415,8 @@ is
 
    --  Entry Mag - 1 of window Win of the fixed-base table, or all zero
    --  for Mag = 0, read without a data-dependent address: every entry is
-   --  visited and masked. The AVX2 tier does the same with vector
-   --  compares; the two agree on every (Win, Mag), which the smoke tests
-   --  check.
-   procedure Lookup_Fixed_Portable
+   --  visited and masked.
+   procedure Lookup_Fixed
      (Sel : out Affine_Mont;
       Win : in  Window_Index;
       Mag : in  U32)
@@ -433,20 +429,6 @@ is
          CT_Copy (M, Sel.X, Fixed_G (Win) (K).X);
          CT_Copy (M, Sel.Y, Fixed_G (Win) (K).Y);
       end loop;
-   end Lookup_Fixed_Portable;
-
-   procedure Lookup_Fixed
-     (Sel : out Affine_Mont;
-      Win : in  Window_Index;
-      Mag : in  U32)
-   is
-   begin
-      --  The tier flag is fixed at elaboration: no data-dependent branch.
-      if SPARKTLSCrypto.CPU.Has_AVX2 then
-         SPARKTLSCrypto.P256_Gather_AVX2.Gather (Sel, Fixed_G (Win), Mag);
-      else
-         Lookup_Fixed_Portable (Sel, Win, Mag);
-      end if;
    end Lookup_Fixed;
 
    --  Shared body of P256_Mulgen and P256_Mulgen_Blinded: the scalar is
