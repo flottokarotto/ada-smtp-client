@@ -223,14 +223,6 @@ is
             A := Final.Value;
          end;
       end loop;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Trial.Value);
-      Sanitize (Final.Value);
-      Sanitize_Word (Trial.Carry);
-      Sanitize_Word (Final.Carry);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end To_Monty;
 
    ----------------------------------------------------------------------------
@@ -405,16 +397,6 @@ is
          T := Sq;
       end loop;
       R2 := T;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (T);
-      Sanitize (Sq);
-      Sanitize (Trial.Value);
-      Sanitize (Final.Value);
-      Sanitize_Word (Trial.Carry);
-      Sanitize_Word (Final.Carry);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end R2_Mod;
 
    procedure Modpow_Public
@@ -555,16 +537,6 @@ is
       --  Scrub: the table holds powers of the base (the ECDSA nonce for
       --  the scalar inversion, x mod p on the CRT path), Acc and Tmp the
       --  partial results, Sel the last selected entry.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      for K in Window loop
-         Sanitize (T (K));
-      end loop;
-      Sanitize (Acc);
-      Sanitize (Tmp);
-      Sanitize (Sel);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Modpow_Core;
 
    procedure Modpow
@@ -602,12 +574,6 @@ is
       Modpow_Core (Result, Base_M, One_M, Exp, M, M0I);
       --  The modulus is public here but the base need not be (the P-384
       --  scalar inversion passes the nonce).
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Base_M);
-      Sanitize (One_M);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Modpow;
 
    procedure Modpow_Top
@@ -629,13 +595,6 @@ is
       One_M := CT_Sub (Z, M, 1).Value;
       Modpow_Core (Result, Base_M, One_M, Exp, M, M0I);
       --  M is a CRT prime: R mod M and R^2 mod M give it away directly.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Base_M);
-      Sanitize (One_M);
-      Sanitize (R2);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Modpow_Top;
 
    ----------------------------------------------------------------------------
@@ -733,22 +692,6 @@ is
       One.W (0) := 1;
       Monty_Mul (Result, S, One, M, M0I);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Lo);
-      Sanitize (Hi);
-      Sanitize (R3);
-      Sanitize (A);
-      Sanitize (B);
-      Sanitize (S);
-      Sanitize (Sum.Value);
-      Sanitize (Trial.Value);
-      Sanitize (Final.Value);
-      Sanitize_Word (Sum.Carry);
-      Sanitize_Word (Trial.Carry);
-      Sanitize_Word (Final.Carry);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Mod_Reduce;
 
    procedure Sub_Mod
@@ -762,14 +705,6 @@ is
       Fixed := CT_Add (Diff.Value, M, Diff.Carry);
       Result := Fixed.Value;
       --  m1 - m2 mod p on the CRT path
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Diff.Value);
-      Sanitize (Fixed.Value);
-      Sanitize_Word (Diff.Carry);
-      Sanitize_Word (Fixed.Carry);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Sub_Mod;
 
 end SPARKTLSCrypto.BigNat64;

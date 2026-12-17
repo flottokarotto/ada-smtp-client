@@ -41,9 +41,12 @@ Copyright (c) 2021 Protean Code Limited. All rights reserved.
 Original library code Copyright (c) 2026, Jon Andrew.
 
 ------------------------------------------------------------------------
-4. sparktlscrypto (https://github.com/flottokarotto/SPARKTLSCrypto.git)
+4. sparktlscrypto_lite (https://github.com/flottokarotto/SPARKTLSCrypto-Lite.git)
    License: BSD-3-Clause (Copyright (c) 2026, Jon Andrew; Copyright (c) 2026, Florian Fischer)
 ------------------------------------------------------------------------
+
+Pure-Ada/SPARK derivative of SPARKTLSCrypto by Jon Andrew
+(https://github.com/docandrew/SPARKTLSCrypto).
 
 Several implementation units are ports, adaptations, or drop-in
 replacements for algorithms from other permissively licensed projects:

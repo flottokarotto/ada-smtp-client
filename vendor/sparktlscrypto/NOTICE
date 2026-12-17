@@ -1,7 +1,13 @@
-SPARKTLSCrypto
-==============
+SPARKTLSCrypto-Lite
+===================
 
-SPARKTLSCrypto is licensed under the BSD 3-Clause License. See LICENSE.
+SPARKTLSCrypto-Lite is licensed under the BSD 3-Clause License. See LICENSE.
+
+Origin
+------
+
+This repository is a pure-Ada/SPARK derivative of the original SPARKTLSCrypto
+project by Jon Andrew: https://github.com/docandrew/SPARKTLSCrypto
 
 Third-party attributions
 ------------------------

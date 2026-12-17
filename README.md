@@ -2,7 +2,7 @@
 
 A self-contained Ada 2022 SMTP client library modeled after **Ada Web Server (`AWS.SMTP` / `AWS.SMTP.Client` / `AWS.SMTP.Authentication`)**, secured by **SPARKTLS** for TLS 1.3 and TLS 1.2 (supporting `STARTTLS` and implicit `TLS`/SMTPS).
 
-All dependencies — including `SPARKTLS`, `SPARKNaCl` (SPARK re-implementation of TweetNaCl), `SPARKTLSCrypto`, `SPARKx509`, `SPARKMLKEM`, `SPARKMLDSA`, `SPARKEntropy`, and `libkeccak` — are vendored directly as source code under `vendor/`. **No Alire**, **no OpenSSL**, and **no C code** are required; the entire project compiles directly from source with `gprbuild`.
+All dependencies — including `SPARKTLS`, `SPARKNaCl` (SPARK re-implementation of TweetNaCl), `SPARKTLSCrypto-Lite`, `SPARKx509`, `SPARKMLKEM`, `SPARKMLDSA`, `SPARKEntropy`, and `libkeccak` — are vendored directly as source code under `vendor/`. **No Alire**, **no OpenSSL**, and **no C code** are required; the entire project compiles directly from source with `gprbuild`.
 
 ## Directory Layout
 
@@ -25,7 +25,7 @@ All vendored packages are taken unmodified from the upstream commits below (with
 | `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Static `config/sparktls_config.gpr`; portable optimize switches (`-O3 -gnatn -fno-tree-vrp`) |
 | `sparknacl` (TweetNaCl) | `4.0.1` (`alire-4.0.1`) | https://github.com/rod-chapman/SPARKNaCl.git | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | BSD-3-Clause | Static `config/sparknacl_config.gpr` |
 | `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `05aafe71040c003da74ca07b794c22401e8af292` | BSD-3-Clause | Static `config/sparkx509_config.gpr` |
-| `sparktlscrypto` | `0.0.1` | https://github.com/flottokarotto/SPARKTLSCrypto.git | `b0c171b4fac04e35ab170db39d51d1f81be7f4b6` | BSD-3-Clause | Static `config/sparktlscrypto_config.gpr` (branch `simple`, pure Ada/SPARK) |
+| `sparktlscrypto_lite` | `0.0.1` | https://github.com/flottokarotto/SPARKTLSCrypto-Lite.git | `d496d7336984414764b598590b8dc238ac3a9182` | BSD-3-Clause | Static `config/sparktlscrypto_lite_config.gpr` (pure Ada/SPARK) |
 | `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
 | `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |

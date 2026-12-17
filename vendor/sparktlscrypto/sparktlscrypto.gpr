@@ -1,12 +1,9 @@
-with "config/sparktlscrypto_config.gpr";
+with "config/sparktlscrypto_lite_config.gpr";
 project SPARKTLSCrypto is
 
    for Library_Name use "sparktlscrypto";
-   for Library_Version use Project'Library_Name & ".so." & SPARKTLSCrypto_Config.Crate_Version;
+   for Library_Version use Project'Library_Name & ".so." & Sparktlscrypto_Lite_Config.Crate_Version;
 
-   --  128-bit unsigned arithmetic: native Interfaces.Unsigned_128 (64-bit
-   --  targets) or pure-Ada 2x64-bit emulation (32-bit targets where GNAT
-   --  defines Interfaces.Unsigned_128 as 64-bit).
    type U128_Kind is ("native", "emulated");
    U128_Mode : U128_Kind := External ("SPARKTLSCRYPTO_U128", "native");
 
@@ -76,6 +73,18 @@ project SPARKTLSCrypto is
    --  every digest was wrong; with this flag, or at -O1, or with GNAT 13.2,
    --  all were right. Optimised modes only: -Og does not run the pass.
    Build_Switches := ();
+   --  Valgrind memcheck treats __strub_leave's below-SP zeroing as invalid
+   --  stack writes and refuses to extend the stack across unmapped pages when
+   --  SP has already popped (causing intermittent STORAGE_ERROR in RSA CRT).
+   --  Disable strub in ctgrind builds only; optimize / native / debug keep
+   --  -fstrub=all (verified by ci/residue.sh).
+   Hardening_Switches := ("-fzero-call-used-regs=used", "-fstrub=all");
+   case Build_Mode is
+      when "ctgrind" =>
+         Hardening_Switches := ("-fzero-call-used-regs=used", "-fstrub=disable");
+      when others =>
+         null;
+   end case;
    case Build_Mode is
       when "optimize" =>
          Build_Switches := ("-O3",
@@ -101,6 +110,7 @@ project SPARKTLSCrypto is
       for Default_Switches ("Ada") use
         Compile_Checks_Switches &
         Build_Switches &
+        Hardening_Switches &
         Runtime_Checks_Switches &
         Style_Checks_Switches &
         Contracts_Switches &
