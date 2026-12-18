@@ -1,6 +1,6 @@
 Package:       sparktlscrypto_lite
 Repository:    https://github.com/flottokarotto/SPARKTLSCrypto-Lite.git
 Version:       0.0.1
-Commit:        d496d7336984414764b598590b8dc238ac3a9182
+Commit:        4d0d7762f16fba87df6c09cde388a4217f64079a
 License:       BSD-3-Clause
 Local-Changes: Added static config/sparktlscrypto_lite_config.gpr (no Alire).

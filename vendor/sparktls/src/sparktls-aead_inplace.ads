@@ -42,7 +42,13 @@ package SPARKTLS.AEAD_InPlace with SPARK_Mode is
      Global => null,
      Pre    => CT_First in Storage'Range
                and then CT_Last in CT_First .. Storage'Last
+               and then CT_Last <= RBT.Index (N32'Last)
+               and then N32 (CT_Last) - N32 (CT_First) < N32'Last
+               and then AAD'First = 0
                and then AAD'Last < N32'Last;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (GCM_Encrypt_128, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  AES-256-GCM encrypt Storage (CT_First .. CT_Last) in place; Tag out.
    procedure GCM_Encrypt_256
@@ -57,7 +63,13 @@ package SPARKTLS.AEAD_InPlace with SPARK_Mode is
      Global => null,
      Pre    => CT_First in Storage'Range
                and then CT_Last in CT_First .. Storage'Last
+               and then CT_Last <= RBT.Index (N32'Last)
+               and then N32 (CT_Last) - N32 (CT_First) < N32'Last
+               and then AAD'First = 0
                and then AAD'Last < N32'Last;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (GCM_Encrypt_256, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure GCM_Encrypt_Prepared
      (Storage  : in out RBT.Bytes;
@@ -71,9 +83,14 @@ package SPARKTLS.AEAD_InPlace with SPARK_Mode is
      Global => null,
      Pre    => CT_First in Storage'Range
                and then CT_Last in CT_First .. Storage'Last
+               and then CT_Last <= RBT.Index (N32'Last)
+               and then N32 (CT_Last) - N32 (CT_First) < N32'Last
                and then SPARKTLSCrypto.AES_GCM.Is_Prepared (Context)
                and then AAD'First = 0
                and then AAD'Last < N32'Last;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (GCM_Encrypt_Prepared, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  ChaCha20-Poly1305 (RFC 8439) on the record window Storage (CT_First ..
    --  CT_Last), AAD = the 5-byte record header. Same overlay as the GCM
@@ -90,9 +107,14 @@ package SPARKTLS.AEAD_InPlace with SPARK_Mode is
      Global => null,
      Pre    => CT_First in Storage'Range
                and then CT_Last in CT_First .. Storage'Last
+               and then CT_Last <= RBT.Index (N32'Last)
+               and then N32 (CT_Last) - N32 (CT_First) < N32'Last
                and then AAD'First = 0
                and then AAD'Last < N32'Last
                and then I64 (N32 (CT_Last) - N32 (CT_First) + 1) + I64 (AAD'Length) + 192
                         <= I64 (N32'Last);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (ChaCha20_Poly1305_Encrypt, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
 end SPARKTLS.AEAD_InPlace;

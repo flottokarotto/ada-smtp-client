@@ -1,5 +1,5 @@
 abstract project Sparkmlkem_Config is
    Crate_Version   := "0.0.1";
    Upstream_URL    := "https://github.com/docandrew/sparkmlkem.git";
-   Upstream_Commit := "d9a8f03f16ac24921fbb22d975d7ba891c39aac0";
+   Upstream_Commit := "de70142b35ccedb30d7cbc2e9bd9b831319a299f";
 end Sparkmlkem_Config;

@@ -118,9 +118,20 @@ is
    --  Key material comes from SPARKTLS.RBG, so SPARKTLS.Initialize must have run.
    --  A draw that comes back empty (the generator has latched off)
    --  installs or rotates no key.
+   --  NIST SP 800-38D 8.3: with random 96-bit AES-GCM nonces, a single TEK
+   --  must not approach the 2**32 birthday collision bound. Enforcing 2**31
+   --  as a hard ceiling per TEK guarantees rotation (or fail-closed refusal
+   --  under manual rotation / RBG failure) well below the collision bound.
+   Max_Seals_Per_TEK : constant Unsigned_64 := 2 ** 31;
+
    procedure Initialize
      (Clock             : Get_Time_Fn;
-      Rotation_Interval : Unsigned_32 := 24 * 3600);
+      Rotation_Interval : Unsigned_32 := 24 * 3600;
+      Max_Seals         : Unsigned_64 := Max_Seals_Per_TEK)
+   with Pre => Max_Seals in 1 .. Max_Seals_Per_TEK;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Initialize, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    ----------------------------------------------------------------------
    --  Callbacks  pass these to Configure/Init via 'Access.
@@ -138,6 +149,9 @@ is
         then (for all I in Key_ID'Range => Key_ID (I) = 0)
              and then (for all I in TEK'Range => TEK (I) = 0)
         else (for some I in TEK'Range => TEK (I) /= 0));
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Get_Active_TEK, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  The key a presented ticket names. Older keys stay usable until they
    --  age out of the ring or are explicitly retired, so tickets issued before
@@ -150,6 +164,9 @@ is
         then (for all I in TEK'Range => TEK (I) = 0)
         else Key_ID'Length = 4
              and then (for some I in TEK'Range => TEK (I) /= 0));
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Get_TEK_By_Id, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    ----------------------------------------------------------------------
    --  Key management  the application's job now, on its own schedule.
@@ -164,6 +181,9 @@ is
    --  cannot install a known key.
    procedure Rotate_TEK (New_Key_ID : Byte_Seq; New_TEK : Byte_Seq; Now_Secs : Unsigned_64)
    with Pre => New_Key_ID'Length = 4 and then New_TEK'Length = 32;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Rotate_TEK, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Explicitly retire and zero any key matching Key_ID. Once retired, the
    --  slot is scrubbed immediately and will not be returned by Get_Active_TEK
@@ -185,6 +205,10 @@ is
    --  "if Active_Key_Age (Now) > Limit then"). That is not a nuisance rule
    --  -- it is the compiler insisting you decide on one observation.
    function Active_Key_Age (Now_Secs : Unsigned_64) return Unsigned_64
+   with Volatile_Function;
+
+   --  Number of tickets sealed under the currently active TEK (0 if none).
+   function Active_Key_Seal_Count return Unsigned_64
    with Volatile_Function;
 
    --  Drop every key and clear rotation configuration. Intended for tests

@@ -99,7 +99,8 @@ is
        and Session_Security_Invariant (S),
      Post =>
        Session_Security_Invariant (S)
-       and (if State (S) = Error_State then Result /= Plaintext_Ready);
+       and (if State (S) = Error_State then Result /= Plaintext_Ready)
+       and (State (S)'Old not in Closed | Error_State or State (S) = State (S)'Old);
 
    --  RFC 8446 6.1: Send a close_notify alert.
    procedure Close_Notify (S : in out Session)

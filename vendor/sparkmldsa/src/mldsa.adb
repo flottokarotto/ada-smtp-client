@@ -435,18 +435,13 @@ is
          R1 : R1_Range;
          R0 : R0_Range;
       begin
+         W1 := (others => 0);
          for I in Index_256 loop
             Decompose_Coeff (P (I), R1, R0);
             W1 (I) := R1;
             pragma Loop_Invariant
               (for all J in 0 .. I => W1 (J) <= Byte (M_Max - 1));
          end loop;
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         R0 := 0;
-         pragma Inspection_Point (R0);
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end HighBits_Poly;
 
       procedure LowBits_Norm (P : in Poly_Zq; Norm : out Zq.Centered_Mag) is
@@ -466,14 +461,6 @@ is
             end;
          end loop;
          Norm := Max_Val;
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         R0 := 0;
-         R1 := 0;
-         pragma Inspection_Point (R0);
-         pragma Inspection_Point (R1);
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end LowBits_Norm;
 
       procedure MakeHint_Poly
@@ -498,18 +485,6 @@ is
             end;
          end loop;
          Weight := Count;
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         R0 := 0;
-         V0 := 0;
-         R1 := 0;
-         V1 := 0;
-         pragma Inspection_Point (R0);
-         pragma Inspection_Point (V0);
-         pragma Inspection_Point (R1);
-         pragma Inspection_Point (V1);
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end MakeHint_Poly;
 
       procedure UseHint_Poly
@@ -520,6 +495,7 @@ is
          R1 : R1_Range;
          R0 : R0_Range;
       begin
+         W1 := (others => 0);
          for I in Index_256 loop
             Decompose_Coeff (R_Poly (I), R1, R0);
             if H (I) = 1 then
@@ -941,6 +917,18 @@ is
       return Z - 5 * Q_5;
    end Mod5_CT;
 
+   --  Wipe un-strubbed libkeccak stack frames and red zone (~560 B) below
+   --  caller's strub watermark, and clear caller-saved GPRs via -fstrub=all
+   --  and -fzero-call-used-regs=used.
+   procedure Scrub_Keccak_Subframe with No_Inline, Global => null is
+      Pad : Byte_Seq (0 .. 1023);
+   begin
+      Pad := (others => 0);
+      pragma Warnings (GNATprove, Off, "statement has no effect");
+      pragma Inspection_Point (Pad);
+      pragma Warnings (GNATprove, On, "statement has no effect");
+   end Scrub_Keccak_Subframe;
+
    procedure RejBoundedPoly_Eta2
      (Rho_Prime : in  Bytes_64;
       Nonce     : in  U16;
@@ -984,16 +972,7 @@ is
          False_Positive,
          "loop might be nonterminating",
          "FIPS 204 Algorithm 31 RejBoundedPoly (eta=2) terminates with overwhelming probability");
-
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      Sanitize (Blk);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end RejBoundedPoly_Eta2;
 
    procedure RejBoundedPoly_Eta4
@@ -1039,16 +1018,7 @@ is
          False_Positive,
          "loop might be nonterminating",
          "FIPS 204 Algorithm 31 RejBoundedPoly (eta=4) terminates with overwhelming probability");
-
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      Sanitize (Blk);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end RejBoundedPoly_Eta4;
 
    procedure SampleInBall
@@ -1096,29 +1066,38 @@ is
                "loop might be nonterminating",
                "FIPS 204 Algorithm 29 SampleInBall terminates with overwhelming probability");
 
-            C (I) := C (Index_256 (J));
-            if (Signs and 1) = 1 then
-               C (Index_256 (J)) := Zq.T (Q - 1);
-            else
-               C (Index_256 (J)) := Zq.T (1);
-            end if;
+            declare
+               Sign_Bit : constant U32 := U32 (Signs and 1);
+               Val      : constant U32 := 1 + Sign_Bit * U32 (Q - 2);
+               J_I32    : constant I32 := I32 (J);
+               Old_J    : U32 := 0;
+               Is_I     : constant U32 :=
+                 0 - U32 (Boolean'Pos (J_I32 = I));
+            begin
+               --  Constant-time swap C(I) := C(J); C(J) := +/-1 with no
+               --  secret-indexed memory access and no sign-bit branch.
+               for K in I32 range 0 .. I - 1 loop
+                  pragma Loop_Invariant (Old_J < U32 (Q));
+                  declare
+                     Eq_M : constant U32 :=
+                       0 - U32 (Boolean'Pos (K = J_I32));
+                     Cur  : constant U32 := U32 (C (K));
+                  begin
+                     Old_J := (Old_J and (not Eq_M)) or (Cur and Eq_M);
+                     C (K) :=
+                       Zq.T ((Cur and (not Eq_M)) or (Val and Eq_M));
+                  end;
+               end loop;
+               C (I) := Zq.T ((Old_J and (not Is_I)) or (Val and Is_I));
+            end;
             Signs := Shift_Right (Signs, 1);
          end;
       end loop;
-
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      Sanitize (Blk);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end SampleInBall;
 
    ----------------------------------------------------------------------------
-   --  SHAKE256 Helpers (with context scrubbing)
+   --  SHAKE256 Helpers (with strubbed subframe scrubbing)
    ----------------------------------------------------------------------------
 
    procedure H_KeyGen
@@ -1132,9 +1111,6 @@ is
       Ctx : SHAKE256.Context;
       Out_Buf : Bytes_128;
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (Xi));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array'(0 => Param_K, 1 => Param_L));
@@ -1142,30 +1118,18 @@ is
       Rho       := Out_Buf (0 .. 31);
       Rho_Prime := Out_Buf (32 .. 95);
       Key_K     := Out_Buf (96 .. 127);
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      Sanitize (Out_Buf);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_KeyGen;
 
    procedure H_TR (PK : in Byte_Seq; TR : out Bytes_64) is
       Ctx : SHAKE256.Context;
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       if PK'Length > 0 then
          SHAKE256.Update (Ctx, SHAKE256.Byte_Array (PK));
       end if;
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (TR));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_TR;
 
    procedure H_Mu_External
@@ -1177,9 +1141,6 @@ is
       S_Ctx  : SHAKE256.Context;
       Prefix : constant Byte_Seq (0 .. 1) := (0 => 0, 1 => Byte (Ctx'Length));
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (S_Ctx);
       SHAKE256.Update (S_Ctx, SHAKE256.Byte_Array (TR));
       SHAKE256.Update (S_Ctx, SHAKE256.Byte_Array (Prefix));
@@ -1190,11 +1151,7 @@ is
          SHAKE256.Update (S_Ctx, SHAKE256.Byte_Array (Msg));
       end if;
       SHAKE256.Extract (S_Ctx, SHAKE256.Byte_Array (Mu));
-      SHAKE256.Init (S_Ctx);
-      pragma Inspection_Point (S_Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Mu_External;
 
    procedure H_Mu_Internal
@@ -1204,20 +1161,13 @@ is
    is
       S_Ctx : SHAKE256.Context;
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (S_Ctx);
       SHAKE256.Update (S_Ctx, SHAKE256.Byte_Array (TR));
       if M_Prime'Length > 0 then
          SHAKE256.Update (S_Ctx, SHAKE256.Byte_Array (M_Prime));
       end if;
       SHAKE256.Extract (S_Ctx, SHAKE256.Byte_Array (Mu));
-      SHAKE256.Init (S_Ctx);
-      pragma Inspection_Point (S_Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Mu_Internal;
 
    procedure H_Rho_Prime_Prime
@@ -1228,19 +1178,12 @@ is
    is
       Ctx : SHAKE256.Context;
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (Key_K));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (Rnd));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (Mu));
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (RPP));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Rho_Prime_Prime;
 
    procedure H_Mask_18
@@ -1252,18 +1195,11 @@ is
       Lo_B : constant Byte := Byte (Nonce and 16#FF#);
       Hi_B : constant Byte := Byte (Shift_Right (Nonce, 8) and 16#FF#);
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (RPP));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array'(0 => Lo_B, 1 => Hi_B));
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (Out_B));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Mask_18;
 
    procedure H_Mask_20
@@ -1275,18 +1211,11 @@ is
       Lo_B : constant Byte := Byte (Nonce and 16#FF#);
       Hi_B : constant Byte := Byte (Shift_Right (Nonce, 8) and 16#FF#);
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (RPP));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array'(0 => Lo_B, 1 => Hi_B));
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (Out_B));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Mask_20;
 
    procedure H_Challenge
@@ -1296,18 +1225,11 @@ is
    is
       Ctx : SHAKE256.Context;
    begin
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (Mu));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (W1_Encoded));
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (C_Tilde));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H_Challenge;
 
    ----------------------------------------------------------------------------

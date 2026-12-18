@@ -41,8 +41,9 @@ is
 
    ----------------------------------------------------------------------------
    --  The entropy source: SPARKEntropy, one state for the process. Used by
-   --  one task at a time (Init, Reseed, or the task Gen handed a core
-   --  reseed to), never inside the protected object.
+   --  one task at a time (Init, Reseed, Shutdown sanitization, or the task
+   --  Gen handed a core reseed to), never inside the protected object.
+   --  Mutual exclusion is enforced by S.Seeding + S.Seeding_Owner inside Gen.
    ----------------------------------------------------------------------------
 
    Jitter : SPARKEntropy.Entropy_State;
@@ -73,11 +74,6 @@ is
                Output (I) := Byte (Raw (Natural (I - Output'First)));
             end loop;
          end if;
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "*is set by*");
-         Scrub_Entropy_Buf (Raw);
-         pragma Warnings (GNATprove, On, "*is set by*");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end;
    end Jitter_Get;
 
@@ -106,13 +102,6 @@ is
          Nonce   := Seed (32 .. 47);
          DRBG.Instantiate (Serving, Entropy, Nonce, Empty);
       end if;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Entropy);
-      Sanitize (Nonce);
-      Sanitize (Seed);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Spawn;
 
    --  Reseed Serving from 32 bytes (s bits) of Core output. OK = False,
@@ -129,11 +118,6 @@ is
       if OK then
          DRBG.Reseed (Serving, Seed, Empty);
       end if;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Seed);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Refresh;
 
    --  Reseed Core from Seed (source output), then Serving from Core.
@@ -163,22 +147,23 @@ is
    type Module_Test is (Untested, Passed, Failed);
 
    type RBG_State is record
-      Core         : DRBG.State;
-      Serving      : DRBG.State;
-      St           : RBG_Status := Uninstantiated;
-      Seeding      : Boolean := False;   --  exclusive lock on Jitter/source
-      Epoch        : Unsigned_64 := 0;   --  generation tag for seeding claims
-      Since_Seed   : Natural := 0;       --  serving requests since its last seed
-      Interval     : Positive := Default_Reseed_Requests;
-      Count        : Natural := 0;
-      Notified     : Boolean := False;
-      Source_Fn    : Entropy_Source_Fn := null;   --  null: SPARKEntropy (Jitter)
-      Failure_Fn   : Entropy_Failure_Fn := null;
-      Src_OSR      : Natural := 0;
-      Src_Resets   : Natural := 0;
-      Module       : Module_Test := Untested;
-      Integrity_OK : Boolean := False;
-      Start_Mode   : FIPS_Mode := Non_FIPS;
+      Core          : DRBG.State;
+      Serving       : DRBG.State;
+      St            : RBG_Status := Uninstantiated;
+      Seeding       : Boolean := False;   --  exclusive lock on Jitter/source
+      Seeding_Owner : Unsigned_64 := 0;   --  claim token of current lock owner
+      Epoch         : Unsigned_64 := 0;   --  monotonic generation counter
+      Since_Seed    : Natural := 0;       --  serving requests since its last seed
+      Interval      : Positive := Default_Reseed_Requests;
+      Count         : Natural := 0;
+      Notified      : Boolean := False;
+      Source_Fn     : Entropy_Source_Fn := null;   --  null: SPARKEntropy (Jitter)
+      Failure_Fn    : Entropy_Failure_Fn := null;
+      Src_OSR       : Natural := 0;
+      Src_Resets    : Natural := 0;
+      Module        : Module_Test := Untested;
+      Integrity_OK  : Boolean := False;
+      Start_Mode    : FIPS_Mode := Non_FIPS;
    end record;
 
    --  Core security invariant proved across every state transition of Gen:
@@ -212,9 +197,14 @@ is
         Post   => RBG_State_Invariant (S)
                   and then (if S'Old.Module = Failed then
                               not Go and not Already_Ready and S.St = Error)
+                  and then (if S'Old.Seeding then
+                              not Go and S.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner)
                   and then (if Go then
-                              not Already_Ready and S.Seeding
-                              and not S'Old.Seeding and Claim_Epoch = S.Epoch)
+                              not Already_Ready and not S'Old.Seeding
+                              and S.Seeding
+                              and S.Seeding_Owner = Claim_Epoch
+                              and Claim_Epoch = S.Epoch)
                   and then (if Already_Ready then
                               S.St = Ready
                               and (Mode = Non_FIPS or S.Start_Mode = FIPS))
@@ -233,9 +223,10 @@ is
          return;
       end if;
       if not S.Seeding then
-         S.Seeding := True;
-         Go := True;
-         Claim_Epoch := S.Epoch;
+         S.Seeding       := True;
+         S.Seeding_Owner := S.Epoch;
+         Go              := True;
+         Claim_Epoch     := S.Epoch;
       end if;
    end SM_Begin_Init;
 
@@ -245,6 +236,8 @@ is
    with Global => null,
         Pre    => RBG_State_Invariant (S),
         Post   => RBG_State_Invariant (S)
+                  and then S.Seeding = S'Old.Seeding
+                  and then S.Seeding_Owner = S'Old.Seeding_Owner
                   and then (if S'Old.Module = Failed or not OK then
                               S.Module = Failed and S.St = Error
                               and not DRBG.Instantiated (S.Core)
@@ -270,6 +263,8 @@ is
    with Global => null,
         Pre    => RBG_State_Invariant (S),
         Post   => RBG_State_Invariant (S)
+                  and then S.Seeding = S'Old.Seeding
+                  and then S.Seeding_Owner = S'Old.Seeding_Owner
                   and then (if not OK then
                               S.Module = Failed and S.St = Error
                               and not DRBG.Instantiated (S.Core)
@@ -300,13 +295,19 @@ is
       Core_Interval : in     Unsigned_64;
       Mode          : in     FIPS_Mode;
       Claim_Epoch   : in     Unsigned_64;
-      OK            :    out Boolean)
+      OK            :    out Boolean;
+      Notify        :    out Boolean;
+      Fail_Fn       :    out Entropy_Failure_Fn)
    with Global => null,
         Pre    => RBG_State_Invariant (S)
                   and Seed'First = 0 and Seed'Length = Seed_Len
                   and Core_Interval in 1 .. DRBG.Max_Reseed_Interval,
         Post   => RBG_State_Invariant (S)
-                  and then not S.Seeding
+                  and then (if S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner)
+                  and then (if S'Old.Seeding and Claim_Epoch = S'Old.Seeding_Owner then
+                              not S.Seeding)
+                  and then (if not S'Old.Seeding then not S.Seeding)
                   and then (if OK then
                               S.St = Ready
                               and S.Module = Passed
@@ -319,44 +320,53 @@ is
       Nonce   : Byte_Seq (0 .. 15) := (others => 0);
    begin
       OK := False;
-      --  Always release the seeding lock held by Start_Up.
-      S.Seeding := False;
+      Notify := False;
+      Fail_Fn := null;
 
-      --  If the generator is already Ready (cannot happen under normal
-      --  Start_Up locking, guarded defensively), leave live DRBG state
-      --  untouched and return OK = False.
-      if S.St = Ready then
+      --  RBG-R6-H1: Only the task holding Seeding_Owner may release S.Seeding.
+      if S.Seeding and then Claim_Epoch = S.Seeding_Owner then
+         S.Seeding := False;
+      end if;
+
+      --  If the generator is already Ready or our Claim_Epoch was superseded
+      --  by a concurrent Shutdown/re-Init, leave live state untouched.
+      if S.St = Ready or else Claim_Epoch /= S.Epoch then
          return;
       end if;
 
-      --  Reject if a concurrent Shutdown or permanent FIPS failure intervened,
-      --  or if FIPS mode was requested without verified software integrity.
-      if Claim_Epoch /= S.Epoch
-        or else S.Module /= Passed
+      --  We are the active epoch. Reject if a permanent FIPS failure intervened
+      --  or FIPS mode was requested without verified software integrity, latching
+      --  Error atomically in this epoch.
+      if S.Module /= Passed
         or else (Mode = FIPS and then not S.Integrity_OK)
       then
          DRBG.Sanitize (S.Core);
          DRBG.Sanitize (S.Serving);
-         if S.Module = Failed then
-            S.St := Error;
-         end if;
+         S.St := Error;
+         S.Since_Seed := 0;
+         S.Count := 0;
+         S.Epoch := S.Epoch + 1;
+         Notify := not S.Notified;
+         S.Notified := True;
+         Fail_Fn := S.Failure_Fn;
          return;
       end if;
 
       Entropy := Seed (0 .. 31);
       Nonce   := Seed (32 .. 47);
       DRBG.Instantiate (S.Core, Entropy, Nonce, Empty, Core_Interval);
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Entropy);
-      Sanitize (Nonce);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
 
       Spawn (S.Core, S.Serving, OK);
       if not OK then
          DRBG.Sanitize (S.Core);
          DRBG.Sanitize (S.Serving);
+         S.St := Error;
+         S.Since_Seed := 0;
+         S.Count := 0;
+         S.Epoch := S.Epoch + 1;
+         Notify := not S.Notified;
+         S.Notified := True;
+         Fail_Fn := S.Failure_Fn;
          return;
       end if;
 
@@ -388,9 +398,14 @@ is
                               (for all I in Output'Range => Output (I) = 0))
                   and then (if S'Old.St /= Ready then
                               not OK and not Need_Seed and S.St = S'Old.St)
+                  and then (if S'Old.Seeding then
+                              not Need_Seed and S.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner)
                   and then (if OK then S.St = Ready and not Need_Seed)
                   and then (if Need_Seed then
-                              not OK and S.Seeding and not S'Old.Seeding
+                              not OK and not S'Old.Seeding
+                              and S.Seeding
+                              and S.Seeding_Owner = Claim_Epoch
                               and Claim_Epoch = S.Epoch)
    is
       Ref_OK : Boolean;
@@ -415,9 +430,10 @@ is
             end if;
          elsif not S.Seeding then
             --  The core is at its own limit: hand this task the core reseed.
-            S.Seeding := True;
-            Need_Seed := True;
-            Claim_Epoch := S.Epoch;
+            S.Seeding       := True;
+            S.Seeding_Owner := S.Epoch;
+            Need_Seed       := True;
+            Claim_Epoch     := S.Epoch;
             return;
          end if;
          --  Otherwise another task is fetching the core's seed; the serving
@@ -444,8 +460,13 @@ is
    with Global => null,
         Pre    => RBG_State_Invariant (S),
         Post   => RBG_State_Invariant (S)
+                  and then (if S'Old.Seeding then
+                              not Go and S.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner)
                   and then (if Go then
-                              S.St = Ready and S.Seeding and not S'Old.Seeding
+                              S.St = Ready and not S'Old.Seeding
+                              and S.Seeding
+                              and S.Seeding_Owner = Claim_Epoch
                               and Claim_Epoch = S.Epoch)
    is
    begin
@@ -453,7 +474,8 @@ is
       Source := S.Source_Fn;
       Claim_Epoch := S.Epoch;
       if Go then
-         S.Seeding := True;
+         S.Seeding       := True;
+         S.Seeding_Owner := S.Epoch;
       end if;
    end SM_Begin_Reseed;
 
@@ -466,13 +488,18 @@ is
         Pre    => RBG_State_Invariant (S)
                   and Seed'First = 0 and Seed'Length = Reseed_Len,
         Post   => RBG_State_Invariant (S)
-                  and then not S.Seeding
+                  and then (if S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner)
+                  and then (if S'Old.Seeding and Claim_Epoch = S'Old.Seeding_Owner then
+                              not S.Seeding)
+                  and then (if not S'Old.Seeding then not S.Seeding)
                   and then (if OK then S.St = Ready and S.Since_Seed = 0)
    is
    begin
       OK := False;
-      --  Always release the seeding lock held by the caller.
-      S.Seeding := False;
+      if S.Seeding and then Claim_Epoch = S.Seeding_Owner then
+         S.Seeding := False;
+      end if;
       if S.St /= Ready or else Claim_Epoch /= S.Epoch then
          return;
       end if;
@@ -496,7 +523,11 @@ is
                   and Seed'First = 0 and Seed'Length = Reseed_Len
                   and Output'First = 0 and Output'Length in 1 .. DRBG.Max_Request,
         Post   => RBG_State_Invariant (S)
-                  and then not S.Seeding
+                  and then (if S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner)
+                  and then (if S'Old.Seeding and Claim_Epoch = S'Old.Seeding_Owner then
+                              not S.Seeding)
+                  and then (if not S'Old.Seeding then not S.Seeding)
                   and then (if not OK then (for all I in Output'Range => Output (I) = 0))
                   and then (if OK then S.St = Ready and S.Since_Seed = 1)
    is
@@ -522,6 +553,7 @@ is
      (S            : in out RBG_State;
       Permanent    : in     Boolean;
       Release_Seed : in     Boolean;
+      Claim_Epoch  : in     Unsigned_64;
       Notify       :    out Boolean;
       Failure      :    out Entropy_Failure_Fn)
    with Global => null,
@@ -532,8 +564,13 @@ is
                   and then not DRBG.Instantiated (S.Serving)
                   and then (if Permanent or S'Old.Module = Failed then S.Module = Failed)
                   and then S.Notified
-                  and then (if Release_Seed then not S.Seeding
-                            else S.Seeding = S'Old.Seeding)
+                  and then (if not Release_Seed then
+                              S.Seeding = S'Old.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner
+                            elsif S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner
+                            else
+                              not S.Seeding)
    is
    begin
       DRBG.Sanitize (S.Core);
@@ -542,7 +579,7 @@ is
       if Permanent then
          S.Module := Failed;
       end if;
-      if Release_Seed then
+      if Release_Seed and then S.Seeding and then Claim_Epoch = S.Seeding_Owner then
          S.Seeding := False;
       end if;
       S.Since_Seed := 0;
@@ -553,7 +590,44 @@ is
       Failure := S.Failure_Fn;
    end SM_Fail;
 
-   procedure SM_Stop (S : in out RBG_State)
+   procedure SM_Fail_Epoch
+     (S            : in out RBG_State;
+      Claim_Epoch  : in     Unsigned_64;
+      Release_Seed : in     Boolean;
+      Notify       :    out Boolean;
+      Failure      :    out Entropy_Failure_Fn)
+   with Global => null,
+        Pre    => RBG_State_Invariant (S),
+        Post   => RBG_State_Invariant (S)
+                  and then (if not Release_Seed then
+                              S.Seeding = S'Old.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner
+                            elsif S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner
+                            else
+                              not S.Seeding)
+                  and then (if Claim_Epoch /= S'Old.Epoch then
+                              S.St = S'Old.St and not Notify)
+   is
+   begin
+      if Release_Seed and then S.Seeding and then Claim_Epoch = S.Seeding_Owner then
+         S.Seeding := False;
+      end if;
+      if Claim_Epoch /= S.Epoch then
+         --  RBG-M1: Stale seeder whose epoch was superseded by Shutdown or
+         --  re-Init; release its own claim (if held) without killing the live epoch.
+         Notify := False;
+         Failure := null;
+         return;
+      end if;
+      SM_Fail (S, Permanent => False, Release_Seed => False,
+               Claim_Epoch => Claim_Epoch, Notify => Notify, Failure => Failure);
+   end SM_Fail_Epoch;
+
+   procedure SM_Stop
+     (S              : in out RBG_State;
+      Claim_Sanitize :    out Boolean;
+      Claim_Epoch    :    out Unsigned_64)
    with Global => null,
         Pre    => RBG_State_Invariant (S),
         Post   => RBG_State_Invariant (S)
@@ -562,7 +636,13 @@ is
                   and then S.Module = S'Old.Module
                   and then (if S.Module = Failed then S.St = Error
                             else S.St = Uninstantiated)
-                  and then S.Seeding = S'Old.Seeding
+                  and then (if S'Old.Seeding then
+                              not Claim_Sanitize and S.Seeding
+                              and S.Seeding_Owner = S'Old.Seeding_Owner
+                            else
+                              Claim_Sanitize and S.Seeding
+                              and S.Seeding_Owner = Claim_Epoch
+                              and Claim_Epoch = S.Epoch)
    is
    begin
       DRBG.Sanitize (S.Core);
@@ -573,9 +653,19 @@ is
       else
          S.St := Uninstantiated;
       end if;
-      --  Do NOT clear S.Seeding: an in-flight seeder still owns Jitter until
-      --  it finishes and discards its stale seed via the bumped Epoch.
-      S.Epoch      := S.Epoch + 1;
+      S.Epoch := S.Epoch + 1;
+      --  If no in-flight seeder owns Jitter, temporarily claim S.Seeding under
+      --  the new Epoch token so Shutdown can sanitize Jitter exclusively without
+      --  racing a new Init. If a seeder is in flight, preserve its ownership.
+      if not S.Seeding then
+         S.Seeding       := True;
+         S.Seeding_Owner := S.Epoch;
+         Claim_Sanitize  := True;
+         Claim_Epoch     := S.Epoch;
+      else
+         Claim_Sanitize  := False;
+         Claim_Epoch     := S.Epoch;
+      end if;
       S.Since_Seed := 0;
       S.Count      := 0;
       S.Notified   := False;
@@ -585,6 +675,24 @@ is
       S.Src_Resets := 0;
       S.Start_Mode := Non_FIPS;
    end SM_Stop;
+
+   procedure SM_Release_Seeding
+     (S           : in out RBG_State;
+      Claim_Epoch : in     Unsigned_64)
+   with Global => null,
+        Pre    => RBG_State_Invariant (S),
+        Post   => RBG_State_Invariant (S)
+                  and then (if S'Old.Seeding and Claim_Epoch /= S'Old.Seeding_Owner then
+                              S.Seeding and S.Seeding_Owner = S'Old.Seeding_Owner)
+                  and then (if S'Old.Seeding and Claim_Epoch = S'Old.Seeding_Owner then
+                              not S.Seeding)
+                  and then (if not S'Old.Seeding then not S.Seeding)
+   is
+   begin
+      if S.Seeding and then Claim_Epoch = S.Seeding_Owner then
+         S.Seeding := False;
+      end if;
+   end SM_Release_Seeding;
 
    ----------------------------------------------------------------------------
    --  The protected generator
@@ -616,24 +724,26 @@ is
          Core_Interval : Unsigned_64;
          Mode          : FIPS_Mode;
          Claim_Epoch   : Unsigned_64;
-         OK            : out Boolean)
+         OK            : out Boolean;
+         Notify        : out Boolean;
+         Fail_Fn       : out Entropy_Failure_Fn)
       with Pre => Seed'First = 0 and Seed'Length = Seed_Len
                   and Core_Interval in 1 .. DRBG.Max_Reseed_Interval;
 
       procedure Draw
-        (Output      : out Byte_Seq;
-         OK          : out Boolean;
-         Need_Seed   : out Boolean;
-         Source      : out Entropy_Source_Fn;
-         Claim_Epoch : out Unsigned_64)
+        (Output      :    out Byte_Seq;
+         OK          :    out Boolean;
+         Need_Seed   :    out Boolean;
+         Source      :    out Entropy_Source_Fn;
+         Claim_Epoch :    out Unsigned_64)
       with Pre  => Output'First = 0 and Output'Length in 1 .. DRBG.Max_Request,
            Post => (if not OK or Need_Seed then
                       (for all I in Output'Range => Output (I) = 0));
 
       procedure Begin_Reseed
-        (Go          : out Boolean;
-         Source      : out Entropy_Source_Fn;
-         Claim_Epoch : out Unsigned_64);
+        (Go          :    out Boolean;
+         Source      :    out Entropy_Source_Fn;
+         Claim_Epoch :    out Unsigned_64);
 
       procedure Reseed_Core
         (Seed        : in     Byte_Seq;
@@ -653,12 +763,22 @@ is
       procedure Fail
         (Permanent    : in     Boolean;
          Release_Seed : in     Boolean;
+         Claim_Epoch  : in     Unsigned_64;
+         Notify       :    out Boolean;
+         Failure      :    out Entropy_Failure_Fn);
+
+      procedure Fail_Epoch
+        (Claim_Epoch  : in     Unsigned_64;
+         Release_Seed : in     Boolean;
          Notify       :    out Boolean;
          Failure      :    out Entropy_Failure_Fn);
 
       procedure Note_Source (OSR, Resets : Natural);
 
-      procedure Stop;
+      procedure Stop
+        (Claim_Sanitize : out Boolean;
+         Claim_Epoch    : out Unsigned_64);
+      procedure Release_Seeding (Claim_Epoch : in Unsigned_64);
 
       function Current return RBG_Status;
       function Reseed_Count return Natural;
@@ -710,22 +830,24 @@ is
          Core_Interval : Unsigned_64;
          Mode          : FIPS_Mode;
          Claim_Epoch   : Unsigned_64;
-         OK            : out Boolean)
+         OK            : out Boolean;
+         Notify        : out Boolean;
+         Fail_Fn       : out Entropy_Failure_Fn)
       is
       begin
          SM_Instantiate (S, Seed, Source, Failure, Requests, Core_Interval,
-                         Mode, Claim_Epoch, OK);
+                         Mode, Claim_Epoch, OK, Notify, Fail_Fn);
          pragma Annotate (GNATprove, False_Positive,
             "call to potentially blocking subprogram",
             "SHA-256 block functions are straight-line computation");
       end Instantiate;
 
       procedure Draw
-        (Output      : out Byte_Seq;
-         OK          : out Boolean;
-         Need_Seed   : out Boolean;
-         Source      : out Entropy_Source_Fn;
-         Claim_Epoch : out Unsigned_64)
+        (Output      :    out Byte_Seq;
+         OK          :    out Boolean;
+         Need_Seed   :    out Boolean;
+         Source      :    out Entropy_Source_Fn;
+         Claim_Epoch :    out Unsigned_64)
       is
       begin
          SM_Draw (S, Output, OK, Need_Seed, Source, Claim_Epoch);
@@ -735,9 +857,9 @@ is
       end Draw;
 
       procedure Begin_Reseed
-        (Go          : out Boolean;
-         Source      : out Entropy_Source_Fn;
-         Claim_Epoch : out Unsigned_64)
+        (Go          :    out Boolean;
+         Source      :    out Entropy_Source_Fn;
+         Claim_Epoch :    out Unsigned_64)
       is
       begin
          SM_Begin_Reseed (S, Go, Source, Claim_Epoch);
@@ -771,12 +893,23 @@ is
       procedure Fail
         (Permanent    : in     Boolean;
          Release_Seed : in     Boolean;
+         Claim_Epoch  : in     Unsigned_64;
          Notify       :    out Boolean;
          Failure      :    out Entropy_Failure_Fn)
       is
       begin
-         SM_Fail (S, Permanent, Release_Seed, Notify, Failure);
+         SM_Fail (S, Permanent, Release_Seed, Claim_Epoch, Notify, Failure);
       end Fail;
+
+      procedure Fail_Epoch
+        (Claim_Epoch  : in     Unsigned_64;
+         Release_Seed : in     Boolean;
+         Notify       :    out Boolean;
+         Failure      :    out Entropy_Failure_Fn)
+      is
+      begin
+         SM_Fail_Epoch (S, Claim_Epoch, Release_Seed, Notify, Failure);
+      end Fail_Epoch;
 
       procedure Note_Source (OSR, Resets : Natural) is
       begin
@@ -784,10 +917,18 @@ is
          S.Src_Resets := Resets;
       end Note_Source;
 
-      procedure Stop is
+      procedure Stop
+        (Claim_Sanitize : out Boolean;
+         Claim_Epoch    : out Unsigned_64)
+      is
       begin
-         SM_Stop (S);
+         SM_Stop (S, Claim_Sanitize, Claim_Epoch);
       end Stop;
+
+      procedure Release_Seeding (Claim_Epoch : in Unsigned_64) is
+      begin
+         SM_Release_Seeding (S, Claim_Epoch);
+      end Release_Seeding;
 
       function Current return RBG_Status is (S.St);
       function Reseed_Count return Natural is (S.Count);
@@ -805,10 +946,14 @@ is
 
    --  Reseed_Len bytes from the source: the jitter source when Source is
    --  null, else Source (tests only).
-   procedure Get_Seed (Source : Entropy_Source_Fn; Seed : out Byte_Seq; OK : out Boolean)
+   procedure Get_Seed
+     (Source : in     Entropy_Source_Fn;
+      Seed   :    out Byte_Seq;
+      OK     :    out Boolean)
    with Pre => Seed'First = 0 and Seed'Length = Reseed_Len
    is
    begin
+      Seed := (others => 0);
       if Source = null then
          Jitter_Get (Seed, OK);
          Note_Jitter;
@@ -819,15 +964,30 @@ is
    end Get_Seed;
 
    --  Latch error and notify failure callback once (outside Gen).
-   procedure Latch_Failure (Permanent : Boolean; Release_Seed : Boolean) is
+   procedure Latch_Failure
+     (Permanent    : Boolean;
+      Release_Seed : Boolean;
+      Claim_Epoch  : Unsigned_64 := 0)
+   is
       Notify  : Boolean;
       Failure : Entropy_Failure_Fn;
    begin
-      Gen.Fail (Permanent, Release_Seed, Notify, Failure);
+      Gen.Fail (Permanent, Release_Seed, Claim_Epoch, Notify, Failure);
       if Notify and then Failure /= null then
          Failure.all;
       end if;
    end Latch_Failure;
+
+   --  Epoch-checked non-permanent error latch: does not clobber a newer epoch.
+   procedure Latch_Failure_Epoch (Claim_Epoch : Unsigned_64; Release_Seed : Boolean) is
+      Notify  : Boolean;
+      Failure : Entropy_Failure_Fn;
+   begin
+      Gen.Fail_Epoch (Claim_Epoch, Release_Seed, Notify, Failure);
+      if Notify and then Failure /= null then
+         Failure.all;
+      end if;
+   end Latch_Failure_Epoch;
 
    procedure Conditional_Test_Failed is
    begin
@@ -871,11 +1031,13 @@ is
       --     approved algorithm (IG 10.3.A). They run outside the protected
       --     object; only the result is recorded there.
       declare
-         Before   : constant Module_Test := Gen.Module_State;
-         Verified : constant Boolean := Gen.Integrity_Verified;
+         Before   : Module_Test;
+         Verified : Boolean;
          Tests_OK : Boolean;
          Intact   : Boolean;
       begin
+         Before := Gen.Module_State;
+         Verified := Gen.Integrity_Verified;
          if Before = Untested then
             Self_Tests.HMAC_SHA256 (Tests_OK);
             if Tests_OK and then Mode = FIPS then
@@ -897,7 +1059,7 @@ is
       begin
          if After /= Passed then
             Gen.Fail (Permanent => True, Release_Seed => True,
-                      Notify => Notify, Failure => Failure);
+                      Claim_Epoch => Claim_Epoch, Notify => Notify, Failure => Failure);
             return;
          end if;
       end;
@@ -906,7 +1068,7 @@ is
       KAT_OK := DRBG.Self_Test;
       if not KAT_OK then
          Gen.Fail (Permanent => True, Release_Seed => True,
-                   Notify => Notify, Failure => Failure);
+                   Claim_Epoch => Claim_Epoch, Notify => Notify, Failure => Failure);
          return;
       end if;
       --  2. The entropy source's start-up health tests.
@@ -931,25 +1093,15 @@ is
          then
             Gen.Instantiate
               (Seed, Injected, On_Failure, Reseed_Requests, Core_Interval,
-               Mode, Claim_Epoch, OK);
-            --  Gen.Instantiate already released the Seeding lock.
-            if not OK then
-               Gen.Fail (Permanent => False, Release_Seed => False,
-                         Notify => Notify, Failure => Failure);
-            end if;
+               Mode, Claim_Epoch, OK, Notify, Failure);
          else
-            Gen.Fail (Permanent => False, Release_Seed => True,
-                      Notify => Notify, Failure => Failure);
+            Gen.Fail_Epoch (Claim_Epoch => Claim_Epoch, Release_Seed => True,
+                            Notify => Notify, Failure => Failure);
          end if;
       else
-         Gen.Fail (Permanent => False, Release_Seed => True,
-                   Notify => Notify, Failure => Failure);
+         Gen.Fail_Epoch (Claim_Epoch => Claim_Epoch, Release_Seed => True,
+                         Notify => Notify, Failure => Failure);
       end if;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Seed);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Start_Up;
 
    procedure Init_With
@@ -978,9 +1130,8 @@ is
    end Init;
 
    procedure Get_Mode (Mode : out FIPS_Mode) is
-      M : constant FIPS_Mode := Gen.Started_Mode;
    begin
-      Mode := M;
+      Mode := Gen.Started_Mode;
    end Get_Mode;
 
    procedure Reseed (OK : out Boolean) is
@@ -999,13 +1150,8 @@ is
       if Seed_OK then
          Gen.Reseed_Core (Seed, Claim_Epoch, OK);
       else
-         Latch_Failure (Permanent => False, Release_Seed => True);
+         Latch_Failure_Epoch (Claim_Epoch => Claim_Epoch, Release_Seed => True);
       end if;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Seed);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Reseed;
 
    --  One request of at most Max_Request bytes, taking over a due core
@@ -1028,15 +1174,10 @@ is
       if Seed_OK then
          Gen.Reseed_Core_And_Draw (Seed, Claim_Epoch, Buf, OK);
       else
-         Latch_Failure (Permanent => False, Release_Seed => True);
+         Latch_Failure_Epoch (Claim_Epoch => Claim_Epoch, Release_Seed => True);
          Buf := (others => 0);
          OK := False;
       end if;
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Seed);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Draw_Chunk;
 
    procedure Random (Output : out Byte_Seq; OK : out Boolean) is
@@ -1066,39 +1207,26 @@ is
          begin
             Draw_Chunk (Buf, Chunk_OK);
             if not Chunk_OK then
-               pragma Warnings (GNATprove, Off, "statement has no effect");
-               pragma Warnings (GNATprove, Off, "*is set by*");
-               Sanitize (Buf);
-               pragma Warnings (GNATprove, On, "*is set by*");
-               pragma Warnings (GNATprove, On, "statement has no effect");
                Scrub_Byte_Seq (Output);
                OK := False;
                return;
             end if;
             Output (Pos .. Last) := Buf;
-            pragma Warnings (GNATprove, Off, "statement has no effect");
-            pragma Warnings (GNATprove, Off, "*is set by*");
-            Sanitize (Buf);
-            pragma Warnings (GNATprove, On, "*is set by*");
-            pragma Warnings (GNATprove, On, "statement has no effect");
          end;
          exit when Last = Output'Last;
          Pos := Last + 1;
       end loop;
    end Random;
 
-   procedure Random (Output : out Byte_Seq) is
-      OK : Boolean;
-   begin
-      Random (Output, OK);
-      if not OK then
-         null;
-      end if;
-   end Random;
-
    procedure Shutdown is
+      Claim_Sanitize : Boolean;
+      Claim_Epoch    : Unsigned_64;
    begin
-      Gen.Stop;
+      Gen.Stop (Claim_Sanitize, Claim_Epoch);
+      if Claim_Sanitize then
+         SPARKEntropy.Sanitize (Jitter);
+         Gen.Release_Seeding (Claim_Epoch);
+      end if;
    end Shutdown;
 
    function Status return RBG_Status is (Gen.Current);

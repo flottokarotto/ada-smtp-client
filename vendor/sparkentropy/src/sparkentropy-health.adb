@@ -155,8 +155,8 @@ is
          return;
       end if;
 
-      --  Test the best predictor's guess.
-      if State.Lag.History (State.Lag.Best) = Dt then
+      --  Test the best predictor's guess (relative lag Best + 1 samples ago).
+      if State.Lag.History (Lag_Slot (State.Lag.Observations, State.Lag.Best)) = Dt then
          if State.Lag.Success_Count < Lag_Counter'Last then
             State.Lag.Success_Count := State.Lag.Success_Count + 1;
          end if;
@@ -176,12 +176,12 @@ is
          State.Lag.Success_Run := 0;
       end if;
 
-      --  Score every predictor that would have been right; the best one
-      --  makes the next prediction.
+      --  Score every relative-lag predictor (lag I + 1) that would have been
+      --  right; the best one makes the next prediction.
       for I in Lag_Index loop
          pragma Loop_Invariant
            (SHAKE.SHAKE256.State_Of (State.Pool) = Initial_Pool_State);
-         if State.Lag.History (I) = Dt then
+         if State.Lag.History (Lag_Slot (State.Lag.Observations, I)) = Dt then
             if State.Lag.Scoreboard (I) < Lag_Counter'Last then
                State.Lag.Scoreboard (I) := State.Lag.Scoreboard (I) + 1;
             end if;

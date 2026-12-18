@@ -952,12 +952,6 @@ is
                   Key_Len := 64;
                   OK      := True;
                end if;
-               pragma Warnings (GNATprove, Off, "statement has no effect");
-               pragma Warnings (GNATprove, Off, "*is set by*");
-               Sanitize (Byte_Seq (Seed));
-               Sanitize (Byte_Seq (SK));
-               pragma Warnings (GNATprove, On, "*is set by*");
-               pragma Warnings (GNATprove, On, "statement has no effect");
             end;
 
          when Kind_P256 =>

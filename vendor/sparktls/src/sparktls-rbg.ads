@@ -41,10 +41,11 @@
 --  zeros into Entropy_Failure for every session that draws afterwards.
 --  Init again re-runs every start-up test and returns to service.
 --
---  Process duplication: a fork, or a restored VM snapshot, copies the whole
---  generator, and both copies then produce the same bytes. The library
---  cannot detect either; the application calls Reseed in the new process
---  (or after the restore) before it next draws.
+--  Process duplication: SPARKTLS is OS-independent SPARK with zero POSIX/C
+--  fork() hooks. A fork() or restored VM snapshot copies the generator state
+--  verbatim. Applications that fork() MUST either initialize SPARKTLS after
+--  fork(), or call Shutdown before fork() and Init afterward, or call Reseed
+--  in the child / restored VM before drawing any random bytes.
 with SPARKNaCl; use SPARKNaCl;
 with SPARKEntropy;
 
@@ -82,6 +83,9 @@ is
       OSR             : SPARKEntropy.OSR_Range := SPARKEntropy.Min_OSR;
       Reseed_Requests : Positive := Default_Reseed_Requests;
       Mode            : FIPS_Mode := FIPS);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Init, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Reseed the core from fresh entropy-source output, then the serving
    --  DRBG from the core. Takes as long as the jitter source (milliseconds),
@@ -91,15 +95,18 @@ is
    --  that moment (call again), or when the source failed: Status is then
    --  Error and On_Failure has been called, as for any source failure.
    procedure Reseed (OK : out Boolean);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Reseed, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Fill Output from the generator with explicit status. On failure
    --  (not Ready, entropy failure, or mid-request failure across chunks),
    --  OK is False and every byte of Output is zero.
    procedure Random (Output : out Byte_Seq; OK : out Boolean)
    with Post => (if not OK then (for all I in Output'Range => Output (I) = 0));
-
-   --  Fill Output from the generator. All zero unless Status = Ready.
-   procedure Random (Output : out Byte_Seq);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Random, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  A conditional self-test failed (a pairwise consistency test on a
    --  generated key pair, FIPS 140-3 IG 10.3.A): latch the module's error

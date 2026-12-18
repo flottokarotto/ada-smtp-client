@@ -6,6 +6,8 @@
 --  PK = 2592 B, SK = 4896 B, Sig = 4627 B.
 -------------------------------------------------------------------------------
 
+pragma SPARK_Mode (On);
+
 with MLDSA.Generic_DSA;
 
 package MLDSA.ML_DSA_87 is new MLDSA.Generic_DSA

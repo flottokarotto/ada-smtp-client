@@ -77,11 +77,10 @@ is
          Xoshiro_Next (State.Xo, Addr);
          Idx := Natural (Addr and Unsigned_32 (Memory_Mask));
 
-         --  Access memory at pseudo-random location.
-         --  The actual value doesn't matter — it's the cache miss
-         --  timing that produces jitter.
-         State.Mem (Idx) := State.Mem (Idx) xor
-            State.Mem ((Idx + Mem_Block_Size) mod Memory_Size);
+         --  Access memory at pseudo-random location and increment so Mem does
+         --  not stay trivially all-zero (ENT-M1, matching jitterentropy).
+         State.Mem (Idx) := (State.Mem (Idx) xor
+            State.Mem ((Idx + Mem_Block_Size) mod Memory_Size)) + 1;
 
          --  Deterministic walk as well
          State.Mem_Location :=
@@ -115,13 +114,8 @@ is
       --  Timestamp after
       T2 := Timer.Read_Timestamp;
 
-      --  Compute time delta
-      if T2 > T1 then
-         Dt := T2 - T1;
-      else
-         --  Timer wrapped or went backwards
-         Dt := T1 - T2;
-      end if;
+      --  Compute time delta with 64-bit wraparound and backward-jump rejection.
+      Dt := Compute_Delta (T1, T2);
 
       --  Divide by GCD to remove fixed timer stepping
       if State.Timer_GCD > 1 and then Dt > 0 then

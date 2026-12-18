@@ -123,6 +123,9 @@ is
        --  committers prove their deliberate 1..-range commit length
        --  (the a414432 defense) never trips at runtime.
        and (if Bytes_Out > 0 then Output.Write_Pos > 0);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Build_Encrypted_Record_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
    --  Exact size depends on suite: AES-GCM includes an
    --  on-wire explicit_nonce[8], ChaCha20 (RFC 7905 2)
    --  does not. Either is bounded above by the GCM size.
@@ -178,9 +181,13 @@ is
             then
               --  Plaintext length = encrypted - nonce - tag
               Plain_Len <= Max_Record_Plaintext
-              and (Plain_Len = 0 or else Plain_Len - 1 <= Plaintext'Last))
+              and (Plain_Len = 0 or else Plain_Len - 1 <= Plaintext'Last)
+              and (for all I in Plain_Len .. Plaintext'Last => Plaintext (I) = 0))
        and (if not Valid
             then Plain_Len = 0 and (for all I in Plaintext'Range => Plaintext (I) = 0));
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Decrypt_Record_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Build an encrypted alert record for TLS 1.2.
    --
@@ -210,6 +217,9 @@ is
        and Bytes_Out
            <= Record_Header_Size + Explicit_Nonce_Len + 2
               + GCM_Tag_Len;  --  upper bound (GCM); ChaCha
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Build_Alert_Record_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
    --  omits the 8-byte exp nonce
 
 end SPARKTLS.Records.TLS12;

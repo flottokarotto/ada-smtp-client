@@ -23,7 +23,7 @@ project Sparktls is
    Style_Checks : Enabled_Kind := External ("SPARKTLS_STYLE_CHECKS", "disabled");
    Contracts_Checks : Enabled_Kind := External ("SPARKTLS_CONTRACTS", "disabled");
 
-   type Build_Kind is ("debug", "optimize");
+   type Build_Kind is ("debug", "optimize", "ctgrind");
    Build_Mode : Build_Kind := External ("SPARKTLS_BUILD_MODE", "optimize");
 
    Compile_Checks_Switches := ();
@@ -81,6 +81,17 @@ project Sparktls is
                                          -- general code STRICT. Only meaningful when
                                          -- runtime checks are on (no -gnatp); the
                                          -- prover gets the same via ci/proof.adc.
+      when "ctgrind" =>
+         --  Constant-time analysis under Valgrind: keep scalar baseline without
+         --  auto-vectorization or -fstrub=all (__strub_leave zeroes below SP,
+         --  which Valgrind flags as invalid writes / refuses stack extension).
+         Build_Switches := ("-O2", "-g", "-fno-tree-vrp", "-fno-tree-vectorize");
+   end case;
+
+   Strub_Switches := ("-fstrub=all");
+   case Build_Mode is
+      when "ctgrind" => Strub_Switches := ("-fstrub=disable");
+      when others    => Strub_Switches := ("-fstrub=all");
    end case;
 
    package Compiler is
@@ -96,7 +107,9 @@ project Sparktls is
       for Default_Switches ("Ada") use
         ("-gnat2022", -- Ada 2022
          "-gnatw.X",  -- Disable warnings for No_Exception_Propagation
-         "-gnatQ") &  -- Don't quit. Generate ALI and tree files even if illegalities
+         "-gnatQ",    -- Don't quit. Generate ALI and tree files even if illegalities
+         "-fzero-call-used-regs=used") &
+        Strub_Switches &
         Compile_Checks_Switches &
         Build_Switches &
         Runtime_Checks_Switches &

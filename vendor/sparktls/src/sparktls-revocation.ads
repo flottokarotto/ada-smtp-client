@@ -135,9 +135,10 @@ is
       Skew_Seconds : in     Natural;
       Result       :    out Revocation_Result;
       Require_PQ   : in     Boolean := False;
-      PQ_Policy    : in     Post_Quantum_Policy := PQ_Preferred;
-      Min_RSA_Bits : in     Natural := 2048;
-      CRLs         : in     CRL_Store_Access := null)
+      PQ_Policy      : in     Post_Quantum_Policy := PQ_Preferred;
+      Min_RSA_Bits   : in     Natural := 2048;
+      CRLs           : in     CRL_Store_Access := null;
+      Hard_Fail_Mode : in     Boolean := False)
    with Pre => Leaf_DER'First = 0
                and Leaf_DER'Last < X509.N32 (Max_Cert_DER)
                and X509.Spans_Valid (Leaf, Leaf_DER'Last)
@@ -294,6 +295,11 @@ is
                             and then not Staple_Asked
                             and then CRLs = null
                           then Verdict = Fail_No_Evidence)
+                and then (if Policy /= Ignore
+                            and then Staple_Asked
+                            and then Stapled_Too_Big
+                            and then Use_Validated_Chain
+                          then Verdict = Fail_Bad_Status)
                 and then (if Policy /= Ignore
                             and then Staple_Asked
                             and then X509.Must_Staple (Leaf)

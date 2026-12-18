@@ -194,14 +194,13 @@ is
    use Zq;
 
    subtype NTT_Len_Bit_Index is Natural range 0 .. 6;
-   subtype NTT_Len_Power     is Natural range 1 .. 7;
    --  A power of 2 between 2 and 128. Used in NTT and NTT_Inv
    subtype Len_T is Index_256 range 2 .. 128
-      with Dynamic_Predicate => (for some I in NTT_Len_Power => Len_T = 2**I);
+      with Static_Predicate => Len_T in 2 | 4 | 8 | 16 | 32 | 64 | 128;
 
    --  A power of 2 between 1 and 64. Used in NTT and NTT_Inv
    subtype Count_T is Index_256 range 1 .. 64
-      with Dynamic_Predicate => (for some I in NTT_Len_Bit_Index => Count_T = 2**I);
+      with Static_Predicate => Count_T in 1 | 2 | 4 | 8 | 16 | 32 | 64;
 
    --  Barrett reduction constants used by Compress
    Q_C : constant := 43;
@@ -271,31 +270,29 @@ is
    --  Hash functions
    --=======================================
 
+   --  Wipe un-strubbed libkeccak stack frames and red zone (~560 B) below
+   --  caller's strub watermark, and clear caller-saved GPRs via -fstrub=all
+   --  and -fzero-call-used-regs=used.
+   procedure Scrub_Keccak_Subframe with No_Inline, Global => null is
+      Pad : Byte_Seq (0 .. 1023);
+   begin
+      Pad := (others => 0);
+      pragma Warnings (GNATprove, Off, "statement has no effect");
+      pragma Inspection_Point (Pad);
+      pragma Warnings (GNATprove, On, "statement has no effect");
+   end Scrub_Keccak_Subframe;
+
    procedure G (A, B : in Byte_Seq; R : out Bytes_64)
    is
       Ctx : SHA3_512.Context;
       D   : SHA3_512.Digest_Type;
    begin
-      --  Scrub statements below: to flow analysis they are dead stores,
-      --  which is the point; the context is set by Final/Extract and then
-      --  re-initialised rather than read.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHA3_512.Init (Ctx);
       SHA3_512.Update (Ctx, SHA3_512.Byte_Array (A));
       SHA3_512.Update (Ctx, SHA3_512.Byte_Array (B));
       SHA3_512.Final (Ctx, D);
       R := Bytes_64 (D);
-      --  The context absorbed the input and the digest buffer held the
-      --  output; both may be secret.
-      SHA3_512.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      D := (others => 0);
-      pragma Inspection_Point (D);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end G;
 
    procedure H (C : in Byte_Seq; R : out Bytes_32)
@@ -303,44 +300,22 @@ is
       Ctx : SHA3_256.Context;
       D   : SHA3_256.Digest_Type;
    begin
-      --  Scrub statements below: to flow analysis they are dead stores,
-      --  which is the point; the context is set by Final/Extract and then
-      --  re-initialised rather than read.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHA3_256.Init (Ctx);
       SHA3_256.Update (Ctx, SHA3_256.Byte_Array (C));
       SHA3_256.Final (Ctx, D);
       R := Bytes_32 (D);
-      SHA3_256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      D := (others => 0);
-      pragma Inspection_Point (D);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end H;
 
    procedure J (A, B : in Byte_Seq; R : out Bytes_32)
    is
       Ctx : SHAKE256.Context;
    begin
-      --  Scrub statements below: to flow analysis they are dead stores,
-      --  which is the point; the context is set by Final/Extract and then
-      --  re-initialised rather than read.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
       SHAKE256.Init (Ctx);
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (A));
       SHAKE256.Update (Ctx, SHAKE256.Byte_Array (B));
       SHAKE256.Extract (Ctx, SHAKE256.Byte_Array (R));
-      SHAKE256.Init (Ctx);
-      pragma Inspection_Point (Ctx);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
+      Scrub_Keccak_Subframe;
    end J;
 
    --=======================================
@@ -369,15 +344,6 @@ is
             This_Byte := This_Byte / 2;
          end loop;
       end loop;
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      This_Byte := 0;
-      pragma Inspection_Point (This_Byte);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Generic_BytesToBits;
 
    --=======================================
@@ -455,14 +421,6 @@ is
          pragma Loop_Invariant (for all K in 0 .. I => F (K) in Zq_Bit);
       end loop;
       pragma Assert (F in Poly_Zq_Bit);
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Bits);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end ByteDecode1;
 
    -------------------------------------------------------
@@ -558,15 +516,6 @@ is
             end loop;
          end loop;
          --  The (secret) bits still in the accumulator
-         --  Scrub: to flow analysis these are dead stores, which is the point.
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         pragma Warnings (GNATprove, Off, "*not used after the call");
-         Acc := 0;
-         pragma Inspection_Point (Acc);
-         pragma Warnings (GNATprove, On, "*not used after the call");
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end ByteEncode;
 
       procedure ByteDecode (B : in Bytes_UD; F : out Poly_UD)
@@ -594,15 +543,6 @@ is
             Acc   := Shift_Right (Acc, D);
             Fill  := Fill - D;
          end loop;
-         --  Scrub: to flow analysis these are dead stores, which is the point.
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         pragma Warnings (GNATprove, Off, "*not used after the call");
-         Acc := 0;
-         pragma Inspection_Point (Acc);
-         pragma Warnings (GNATprove, On, "*not used after the call");
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end ByteDecode;
 
    end Generic_Compression;
@@ -633,17 +573,6 @@ is
          R (3 * I + 2) := Byte (Shift_Right (B, 4));
       end loop;
       --  The (secret) coefficients held in scalars
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      A := 0;
-      B := 0;
-      pragma Inspection_Point (A);
-      pragma Inspection_Point (B);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end ByteEncode12;
 
    procedure ByteDecode12 (B : in Bytes_384; F : out NTT_Poly_Zq)
@@ -663,19 +592,6 @@ is
          F (2 * I)     := ModQ (B0 or Shift_Left (B1 and 16#0F#, 8));
          F (2 * I + 1) := ModQ (Shift_Right (B1, 4) or Shift_Left (B2, 4));
       end loop;
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      B0 := 0;
-      B1 := 0;
-      B2 := 0;
-      pragma Inspection_Point (B0);
-      pragma Inspection_Point (B1);
-      pragma Inspection_Point (B2);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end ByteDecode12;
 
    ----------------------------------
@@ -1019,6 +935,16 @@ is
       return A;
    end XOF_Then_SampleNTT;
 
+   function Stage_Len (I : NTT_Len_Bit_Index) return Len_T is
+     (case I is
+        when 0 => 128, when 1 => 64, when 2 => 32, when 3 => 16,
+        when 4 => 8,   when 5 => 4,  when 6 => 2);
+
+   function Stage_Count (I : NTT_Len_Bit_Index) return Count_T is
+     (case I is
+        when 0 => 1,  when 1 => 2,  when 2 => 4,  when 3 => 8,
+        when 4 => 16, when 5 => 32, when 6 => 64);
+
    procedure NTT (F : in Poly_Zq; F_Hat : out NTT_Poly_Zq)
    is
       subtype K_T is Byte range 1 .. 128;
@@ -1052,25 +978,22 @@ is
          --       I = 1, Len =  64, Count = 2
          --       ...
          --       I = 6, Len =   2, Count = 64
-         Len   := 2**(7 - I);
-         Count := 2**I;
+         Len   := Stage_Len (I);
+         Count := Stage_Count (I);
+         pragma Assert (I32 (K) = Count);
+         pragma Assert (Count * Len = 128);
          for J in I32 range 0 .. Count - 1 loop
             pragma Loop_Invariant (Count * Len = 128);
             pragma Loop_Invariant (J * 2 * Len <= 252);
-            pragma Loop_Invariant (I32 (K) = 2**I + J);
+            pragma Loop_Invariant (I32 (K) = Count + J);
             NTT_Inner (Zeta  => Zeta_ExpC (K),
                        Start => J * 2 * Len);
             K := K + 1;
          end loop;
 
-         --  When the inner loop terminates, K has been
-         --  incremented Count times, therefore...
-         pragma Assert (I32 (K) = 2**I + Count);
-         --  But we know that Count = 2**I, so...
-         pragma Assert (I32 (K) = 2 * 2**I);
-         pragma Assert (I32 (K) = 2**(I + 1));
-         pragma Loop_Invariant (2**(I + 1) <= 128);
-         pragma Loop_Invariant (I32 (K) = 2**(I + 1));
+         pragma Assert (I32 (K) = 2 * Count);
+         pragma Loop_Invariant (2 * Stage_Count (I) <= 128);
+         pragma Loop_Invariant (I32 (K) = 2 * Stage_Count (I));
       end loop;
       pragma Assert (K = 128);
    end NTT;
@@ -1108,22 +1031,17 @@ is
          --       I = 5, Len =   4, Count = 32
          --       ...
          --       I = 0, Len = 128, Count = 1
-         Len   := 2**(7 - I);
-         Count := 2**I;
+         Len   := Stage_Len (I);
+         Count := Stage_Count (I);
+         pragma Assert (Count * Len = 128);
+         pragma Assert (I32 (K) = 2 * Count - 1);
          for J in I32 range 0 .. Count - 1 loop
             pragma Loop_Invariant (Count * Len = 128);
-            --  A bit of spoon-feeding the prover here to help it work
-            --  out that J * 2 * Len <= 252
             pragma Loop_Invariant (J <= Count - 1);
-            pragma Loop_Invariant (J * 2 <= (Count - 1) * 2);
-            pragma Loop_Invariant (J * 2 * Len <= (Count - 1) * 2 * Len);
-            pragma Loop_Invariant (J * 2 * Len <= Count * 2 * Len - 2 * Len);
-            pragma Loop_Invariant (J * 2 * Len <= 2**I * 2 * 2**(7 - I) - 2 * 2**(7 - I));
-            pragma Loop_Invariant (J * 2 * Len <= 256 - 2 * 2**(7 - I));
-            pragma Loop_Invariant (J * 2 * Len <= 256 - 2**(8 - I));
+            pragma Loop_Invariant (J * 2 * Len <= 256 - 2 * Len);
             pragma Loop_Invariant (J * 2 * Len <= 252);
-
-            pragma Loop_Invariant (I32 (K) = 2**I + Count - J - 1);
+            pragma Loop_Invariant (I32 (K) = 2 * Count - J - 1);
+            pragma Loop_Invariant (K >= 1);
 
             NTT_Inv_Inner (Zeta  => Zeta_ExpC (K),
                            Start => J * 2 * Len);
@@ -1131,9 +1049,8 @@ is
          end loop;
 
          --  When the inner loop terminates, K has been
-         --  decremented Count times, therefore
-         --  K = 2**I + Count - Count - 1, which simplifies to
-         pragma Loop_Invariant (I32 (K) = 2**I - 1);
+         --  decremented Count times, so K = Count - 1.
+         pragma Loop_Invariant (I32 (K) = Stage_Count (I) - 1);
       end loop;
 
       --  Substitute I = 0 into the outer loop invariant to get
@@ -1166,21 +1083,23 @@ is
 
    function Byte_Seq_Equal (X, Y : in Byte_Seq) return Boolean
    is
-      D : Boolean := True;
-      I : N32 := X'First;
+      Diff : Byte := 0;
+      I    : N32  := X'First;
    begin
       --  Explicit loop statement here to avoid dead branch that
-      --  a "for" loop generates when X'Length = 0
+      --  a "for" loop generates when X'Length = 0. Bitwise XOR-OR
+      --  accumulates any byte mismatch without a branch.
       loop
-         D := D and (X (I) = Y (I));
+         Diff := Diff or (X (I) xor Y (I));
          pragma Loop_Invariant
            (I >= X'First and I <= X'Last and
-            (D = (for all J in N32 range X'First .. I => X (J) = Y (J))));
+            ((Diff = 0) =
+             (for all J in N32 range X'First .. I => X (J) = Y (J))));
          pragma Loop_Variant (Increases => I);
          exit when I = X'Last;
          I := I + 1;
       end loop;
-      return D;
+      return Diff = 0;
    end Byte_Seq_Equal;
 
    -------------------------------------------------------
@@ -1196,20 +1115,11 @@ is
       is
          C : SHAKE256.Context;
       begin
-         --  Scrub statements below: dead stores to flow analysis, which is
-         --  the point; the context is set by Extract and then re-initialised.
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         pragma Warnings (GNATprove, Off, "*not used after the call");
          SHAKE256.Init (C);
          SHAKE256.Update (C, SHAKE256.Byte_Array (S));
          SHAKE256.Update (C, SHAKE256.Byte_Array'(0 => B));
          SHAKE256.Extract (C, SHAKE256.Byte_Array (R));
-         SHAKE256.Init (C);
-         pragma Inspection_Point (C);
-         pragma Warnings (GNATprove, On, "*not used after the call");
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
+         Scrub_Keccak_Subframe;
       end PRF;
 
       --  Algorithm 8 - SamplePolyCBD
@@ -1266,14 +1176,6 @@ is
                F (I) := Zq.T (X) - Zq.T (Y); --  implicitly mod Q
             end;
          end loop;
-         --  Scrub: to flow analysis these are dead stores, which is the point.
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         pragma Warnings (GNATprove, Off, "*not used after the call");
-         Sanitize (SB);
-         pragma Warnings (GNATprove, On, "*not used after the call");
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
       end SamplePolyCBD;
 
    end Generic_CBD;

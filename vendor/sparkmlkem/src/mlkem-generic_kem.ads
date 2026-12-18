@@ -90,6 +90,11 @@ is
       (Key_Pair : in MLKEM_Key;
        Random_M : in Bytes_32) return Boolean
      with Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Key_Pair_Check_Without_Seed, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  FIPS 203 section 7.1 "Key pair check (with seed)"
    function Key_Pair_Check_With_Seed
@@ -98,6 +103,11 @@ is
        Random_Z : in Bytes_32;
        Random_M : in Bytes_32) return Boolean
      with Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Key_Pair_Check_With_Seed, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Main MLKEM API. Key generation and decapsulation are procedures
    --  with out parameters (upstream returned the key material from
@@ -108,6 +118,11 @@ is
                            Random_Z : in     Bytes_32;
                            Key      :    out MLKEM_Key)
      with Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (MLKEM_KeyGen, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Algorithm 20
    procedure MLKEM_Encaps (EK       : in     MLKEM_Encapsulation_Key;
@@ -118,6 +133,11 @@ is
                      --  Precondition from FIPS 203
           Pre    => EK'Length = 384 * K + 32 and
                     EK_Valid_For_Encaps (EK);
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (MLKEM_Encaps, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Algorithm 21
    procedure MLKEM_Decaps (C   : in     Ciphertext;
@@ -128,5 +148,10 @@ is
           Pre    => C'Length = 32 * (DU * K + DV) and
                     DK'Length = 768 * K + 96 and
                     DK_Valid_For_Decaps (DK);
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (MLKEM_Decaps, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
 end MLKEM.Generic_KEM;

@@ -125,6 +125,9 @@ is
        and then Seed'First = 0
        and then Seed'Length > 0
        and then Seed'Length <= 128;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (PRF_SHA256, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 5246 5: TLS PRF (SHA-384 variant).
    procedure PRF_SHA384
@@ -142,6 +145,9 @@ is
        and then Seed'First = 0
        and then Seed'Length > 0
        and then Seed'Length <= 128;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (PRF_SHA384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 5246 8.1: Compute the 48-byte legacy master secret (non-EMS).
    --  master_secret = PRF(pre_master_secret, "master secret",
@@ -157,6 +163,9 @@ is
    with
      Global => null,
      Pre    => Pre_Master'First = 0 and then Pre_Master'Length in 32 | 48;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Master_Secret_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 7627 4: Compute the 48-byte Extended Master Secret (EMS).
    --  master_secret = PRF(pre_master_secret, "extended master secret",
@@ -176,6 +185,9 @@ is
        and then Session_Hash'First = 0
        and then Session_Hash'Last = PRF_Hash_Len (Use_SHA384) - 1,
      Post   => Mode = Extended;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Extended_Master_Secret_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 5246 6.3: Expand master secret into per-connection key material.
    --  key_block = PRF(master_secret, "key expansion",
@@ -205,6 +217,9 @@ is
        and then Server_IV'Last = 11,
      Post   =>
        (for all I in IV_Len .. 11 => Client_IV (I) = 0 and then Server_IV (I) = 0);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Expand_Keys_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 5246 7.4.9: Compute the 12-byte Finished verify_data.
    --  verify_data = PRF(master_secret, finished_label,
@@ -222,6 +237,9 @@ is
        and then TH'First = 0
        and then TH'Last = PRF_Hash_Len (Use_SHA384) - 1,
      Post   => SPARKTLS.Verify_Data_Length_TLS12_RFC_5246_7_4_9 (Verify);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Compute_Finished_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 5705: TLS 1.2 exporter.
    --  Forbids reserved TLS internal labels (RFC 5705 4, RFC 7627 5.4).
@@ -244,5 +262,8 @@ is
        and then not Is_Reserved_TLS12_Label (Label)
        and then Context'Length <= 62
        and then (if Context'Length > 0 then Context'First = 0);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Export_Keying_Material_12, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
 end SPARKTLS.Key_Schedule_12;

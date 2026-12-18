@@ -69,6 +69,9 @@ is
    --  Entropy safety factor (FIPS mode, SP 800-90C appendix A.4)
    Entropy_Safety_Factor : constant := 65;
 
+   --  Maximum acceptable timer GCD (coarse-timer rejection, ENT-M1).
+   Max_Timer_GCD : constant U64 := 1_000_000;
+
    --  Output block size (256 bits = 32 bytes)
    Block_Size : constant := 32;
 
@@ -229,9 +232,17 @@ is
      (State : in out Entropy_State;
       OK    : out Boolean;
       OSR   : OSR_Range := Min_OSR)
-   with Post => (if OK then
-                    SHAKE.SHAKE256.State_Of (State.Pool) =
-                      SHAKE.SHAKE256.Updating);
+   with Post => SHAKE.SHAKE256.State_Of (State.Pool) =
+                  SHAKE.SHAKE256.Updating
+                and then (if OK then
+                            State.Initialized
+                            and then State.Timer_GCD < Max_Timer_GCD
+                          else
+                            not State.Initialized
+                            and then State.Timer_GCD = 0);
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Init, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Generate random bytes.
    --  Output'Length can be any size; internally generates 32-byte
@@ -250,9 +261,23 @@ is
      (State  : in out Entropy_State;
       Output : out Byte_Seq;
       OK     : out Boolean)
-   with Pre => Output'Length > 0
-               and Output'Last < Natural'Last
-               and SHAKE.SHAKE256.State_Of (State.Pool) =
-                     SHAKE.SHAKE256.Updating;
+   with Pre  => Output'Length > 0
+                and Output'Last < Natural'Last
+                and SHAKE.SHAKE256.State_Of (State.Pool) =
+                      SHAKE.SHAKE256.Updating,
+        Post => SHAKE.SHAKE256.State_Of (State.Pool) =
+                  SHAKE.SHAKE256.Updating
+                and then (if not OK then
+                            (for all I in Output'Range => Output (I) = 0));
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Generate, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+
+   --  Zeroize all entropy pool and internal state (ENT-M2).
+   procedure Sanitize (State : in out Entropy_State)
+   with Post => not State.Initialized
+                and then State.Timer_GCD = 0
+                and then SHAKE.SHAKE256.State_Of (State.Pool) =
+                           SHAKE.SHAKE256.Updating;
 
 end SPARKEntropy;

@@ -22,13 +22,13 @@ All vendored packages are taken unmodified from the upstream commits below (with
 
 | Package | Version / Tag | Upstream Repository | Git Commit Hash | License | Local Adjustments |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `d95253d38147f0c72b359d47886e21be454d1430` | BSD-3-Clause | Static `config/sparktls_config.gpr`; portable optimize switches (`-O3 -gnatn -fno-tree-vrp`) |
+| `sparktls` | `0.0.0` | https://github.com/docandrew/SPARKTLS.git | `1422b9efa8a43b2e60e18c035ca1b9740d07fe8c` | BSD-3-Clause | Static `config/sparktls_config.gpr`; portable optimize switches (`-O3 -gnatn -fno-tree-vrp`) |
 | `sparknacl` (TweetNaCl) | `4.0.1` (`alire-4.0.1`) | https://github.com/rod-chapman/SPARKNaCl.git | `8e3cc2e6a67826cbfb1e36559238e03cb024a706` | BSD-3-Clause | Static `config/sparknacl_config.gpr` |
-| `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `05aafe71040c003da74ca07b794c22401e8af292` | BSD-3-Clause | Static `config/sparkx509_config.gpr` |
-| `sparktlscrypto_lite` | `0.0.1` | https://github.com/flottokarotto/SPARKTLSCrypto-Lite.git | `d496d7336984414764b598590b8dc238ac3a9182` | BSD-3-Clause | Static `config/sparktlscrypto_lite_config.gpr` (pure Ada/SPARK) |
-| `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `d9a8f03f16ac24921fbb22d975d7ba891c39aac0` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
-| `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `90b56b6ff5ab5b953e2fcf501417040e0fd67e25` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
-| `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `d92938ebf6cde3074dacc89a1da50a208f57af20` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |
+| `sparkx509` | `0.0.1` | https://github.com/docandrew/sparkx509.git | `b12974fb66cd4c69ceca4f1d040ec4a4fc1d269c` | BSD-3-Clause | Static `config/sparkx509_config.gpr` |
+| `sparktlscrypto_lite` | `0.0.1` | https://github.com/flottokarotto/SPARKTLSCrypto-Lite.git | `4d0d7762f16fba87df6c09cde388a4217f64079a` | BSD-3-Clause | Static `config/sparktlscrypto_lite_config.gpr` (pure Ada/SPARK) |
+| `sparkmlkem` | `0.0.1` | https://github.com/docandrew/sparkmlkem.git | `de70142b35ccedb30d7cbc2e9bd9b831319a299f` | Apache-2.0 | Static `config/sparkmlkem_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
+| `sparkmldsa` | `0.0.1` | https://github.com/docandrew/sparkmldsa.git | `49b69d33676fb87c4fd6172201ce895411d8c0b7` | BSD-3-Clause | Static `config/sparkmldsa_config.gpr`; relative `libkeccak.gpr`; portable optimize switches |
+| `sparkentropy` | `0.0.1` | https://github.com/docandrew/sparkentropy.git | `3b6bc3587919429f7c0f4a9ce485cc85c5cdaf2e` | BSD-3-Clause | Static library GPR; pure-Ada `src/timer/portable` (`Ada.Real_Time.Clock`) as default |
 | `libkeccak` | `3.0.0` (`v3.0.0`) | https://github.com/damaki/libkeccak.git | `f33be1c8120196d90f600b14d669b11d16149bf9` | BSD-3-Clause | Static `config/libkeccak_config.gpr`; `-fno-tree-vrp` in optimize switches |
 
 ## Building (Without Alire)

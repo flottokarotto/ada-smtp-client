@@ -1409,6 +1409,8 @@ is
       Pool (Index).DER (0 .. X509.N32 (DER'Length) - 1) := DER;
       Pool (Index).DER_Len := X509.N32 (DER'Length);
       pragma Assert (Pool (Index).DER_Len - 1 = DER'Last);
+      X509.Lemma_Name_Constraints_Vetted_In
+        (Pool (Index).DER, Pool (Index).DER_Len, Pool (Index).Cert);
       Pool (Index).Present := True;
       OK := True;
    end Add_To_Pool;
@@ -1438,6 +1440,8 @@ is
       Store.Roots (Idx).DER (0 .. X509.N32 (DER'Length) - 1) := DER;
       Store.Roots (Idx).DER_Len := X509.N32 (DER'Length);
       pragma Assert (Store.Roots (Idx).DER_Len - 1 = DER'Last);
+      X509.Lemma_Name_Constraints_Vetted_In
+        (Store.Roots (Idx).DER, Store.Roots (Idx).DER_Len, Store.Roots (Idx).Cert);
       Store.Roots (Idx).Present := True;
       Store.Root_Count := Store.Root_Count + 1;
       OK := True;
@@ -2245,6 +2249,8 @@ is
       Id.Ints (Id.Int_Count).Cert := C;
       Id.Ints (Id.Int_Count).DER (0 .. X509.N32 (DER'Length) - 1) := DER;
       Id.Ints (Id.Int_Count).DER_Len := X509.N32 (DER'Length);
+      X509.Lemma_Name_Constraints_Vetted_In
+        (Id.Ints (Id.Int_Count).DER, Id.Ints (Id.Int_Count).DER_Len, Id.Ints (Id.Int_Count).Cert);
       Id.Ints (Id.Int_Count).Present := True;
       Id.Int_Count := Id.Int_Count + 1;
       OK := True;
@@ -2336,9 +2342,14 @@ is
      (Leaf     : X509.Certificate;
       Leaf_DER : X509.Byte_Seq;
       Issuer   : Pool_Entry) return Boolean
-   is (X509.Satisfies_Name_Constraints
-         (Leaf, Leaf_DER, Issuer.Cert, Issuer.DER (0 .. Issuer.DER_Len - 1),
-          Force_Check_CN => True));
+   is
+   begin
+      X509.Lemma_Name_Constraints_Vetted_In (Issuer.DER, Issuer.DER_Len, Issuer.Cert);
+      return
+        X509.Satisfies_Name_Constraints
+          (Leaf, Leaf_DER, Issuer.Cert, Issuer.DER (0 .. Issuer.DER_Len - 1),
+           Force_Check_CN => True);
+   end Leaf_Satisfies_Entry_NC;
 
    function Leaf_Issuer_Matches_Entry
      (Leaf     : X509.Certificate;
@@ -2369,10 +2380,17 @@ is
 
    function Entry_Satisfies_NC
      (Child : Pool_Entry; Issuer : Pool_Entry) return Boolean
-   is (Entry_Is_Self_Issued (Child)
-       or else X509.Satisfies_Name_Constraints
-                 (Child.Cert, Child.DER (0 .. Child.DER_Len - 1),
-                  Issuer.Cert, Issuer.DER (0 .. Issuer.DER_Len - 1)));
+   is
+   begin
+      if Entry_Is_Self_Issued (Child) then
+         return True;
+      end if;
+      X509.Lemma_Name_Constraints_Vetted_In (Issuer.DER, Issuer.DER_Len, Issuer.Cert);
+      return
+        X509.Satisfies_Name_Constraints
+          (Child.Cert, Child.DER (0 .. Child.DER_Len - 1),
+           Issuer.Cert, Issuer.DER (0 .. Issuer.DER_Len - 1));
+   end Entry_Satisfies_NC;
 
    function Non_Self_Issued_Below
      (Ints  : Cert_Pool;
@@ -2712,6 +2730,8 @@ is
                           and then Cert_DER'Last < X509.N32 (Max_Cert_DER)
                           and then Roots (Ri).DER_Len - 1 < 2 ** 31 - 256);
 
+                     X509.Lemma_Name_Constraints_Vetted_In
+                       (Roots (Ri).DER, Roots (Ri).DER_Len, Roots (Ri).Cert);
                      R :=
                        Validate_Link
                          (Cert_DER         => Cert_DER,
@@ -2758,6 +2778,8 @@ is
                     and then X509.Spans_Valid (Ints (Ii).Cert, Ints (Ii).DER_Len - 1)
                     and then Cert_DER'Last < X509.N32 (Max_Cert_DER)
                     and then Ints (Ii).DER_Len - 1 < 2 ** 31 - 256);
+               X509.Lemma_Name_Constraints_Vetted_In
+                 (Ints (Ii).DER, Ints (Ii).DER_Len, Ints (Ii).Cert);
                R :=
                  Validate_Link
                    (Cert_DER         => Cert_DER,
@@ -3201,7 +3223,10 @@ is
                   if PK_Algo not in X509.Algo_Ed25519 | X509.Algo_EC_Ed25519 then
                      return False;
                   end if;
-                  if PK_Len /= 32 or Sig_Len /= 64 then
+                  if PK_Len /= 32
+                    or else Sig_Len /= 64
+                    or else N32 (Data'Length) > N32'Last - 321
+                  then
                      return False;
                   end if;
                   declare

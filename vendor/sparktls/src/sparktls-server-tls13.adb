@@ -10,11 +10,13 @@ with SPARKTLS_Reassembly;  use SPARKTLS_Reassembly;
 with SPARKTLS.HS_Pool;
 with SPARKTLS.Records;     use SPARKTLS.Records;
 with SPARKTLS.Cert_Verify; use SPARKTLS.Cert_Verify;
+with SPARKTLS.Revocation;
 with SPARKTLS.Handshake;
 with SPARKTLS.Handshake.TLS13;
 with SPARKTLS.Handshake.Server_Msgs;
 with SPARKTLS.Key_Schedule;
 with SPARKTLS.Key_Update;
+with SPARKTLS.State_Machine;
 with X509;
 with SPARKTLS.RFLX_Bridge;
 with RFLX.RFLX_Builtin_Types;
@@ -74,7 +76,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
        and then
          (if Ready_To_Build
           then
@@ -139,7 +141,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
    procedure Handle_Client_Hello_Retry
      (S      : in out Server_Session;
       D      : in out SPARKTLS.HS_Pool.HS_Data;
@@ -154,7 +156,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
 
    procedure Build_Hello_Retry_Request
      (S       : in out Session;
@@ -189,7 +191,7 @@ is
           and then Result = OK)
        and then (if not Emitted
                  then S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result = Error_Alert);
 
    procedure Append_And_Encrypt_Server_HS_Fragmented
@@ -214,7 +216,7 @@ is
           and then Result = OK)
        and then (if not Emitted
                  then S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result = Error_Alert);
 
    --  Cfg is the Ready_Config VIEW of S.HC.Cfg, established once by
@@ -229,7 +231,7 @@ is
      Pre  => Desc /= 0 and then Desc /= 90,
      Post =>
        S.State = Error_State
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result in Has_Output | Error_Alert;
 
    procedure Process_Client_Auth
@@ -325,7 +327,7 @@ is
      Post =>
        S.State = Error_State
        and then S.Last_Error = Err
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then S.Role = S.Role'Old
        and then Result in Has_Output | Error_Alert
        and then S.Input.Read_Pos = S.Input.Read_Pos'Old
@@ -333,9 +335,8 @@ is
    is
       Dummy : N32;
    begin
-      null; -- debug removed
-      Enter_Error_State (S, Err);
       Abort_Flight (S);
+      Enter_Error_State (S, Err);
       Records.Build_Plaintext_Alert
         (Level     => 2,  --  fatal
          Desc      => Alert_Desc (Err),
@@ -354,7 +355,7 @@ is
      Post =>
        S.State = Error_State
        and then S.Last_Error = Err
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result in Has_Output | Error_Alert
    is
       Dummy : N32;
@@ -432,6 +433,11 @@ is
       CH1_Random        : constant Bytes_32 := S.HC.Client_Random;
       CH1_Hash          : constant Unsigned_32 := S.HC.CH_Ext_Hash;
       CH1_PSK_Offered   : constant Boolean := S.HC.PSK.Offered;
+      CH1_SNI           : constant Hostname_Buf := S.HC.Peer_SNI;
+      CH1_ALPN          : constant Hostname_Buf := S.HC.Client_ALPN;
+      CH1_ALPN_Count    : constant Natural range 0 .. Max_Config_ALPN_Protocols :=
+        S.HC.Client_ALPN_Count;
+      CH1_ALPN_List     : constant ALPN_Protocol_List := S.HC.Client_ALPN_List;
    begin
       Valid := False;
       Err := Illegal_Parameter;
@@ -550,10 +556,23 @@ is
       end if;
 
       --  RFC 8446 4.1.2: CH2 extensions must be in the same order
-      --  as CH1. Cookie is excluded from the hash in both messages.
-      if S.HC.CH_Ext_Hash /= CH1_Hash then
+      --  as CH1 (excluding cookie/early_data/psk/padding), and immutable
+      --  extension values such as SNI and ALPN MUST NOT change across HRR
+      --  (otherwise a hostile client could select one certificate/policy on
+      --  CH1 and smuggle a different SNI/ALPN into CH2 and ticket binding).
+      if S.HC.CH_Ext_Hash /= CH1_Hash
+        or else S.HC.Peer_SNI /= CH1_SNI
+        or else S.HC.Client_ALPN_Count /= CH1_ALPN_Count
+        or else S.HC.Client_ALPN /= CH1_ALPN
+      then
          return;
       end if;
+      for I in ALPN_Index loop
+         exit when I > CH1_ALPN_Count;
+         if S.HC.Client_ALPN_List (I) /= CH1_ALPN_List (I) then
+            return;
+         end if;
+      end loop;
 
       --  RFC 8446 4.1.2: CH2 may UPDATE pre_shared_key (new binders), not
       --  drop it (BoGo Resume-Server-OmitAllPSKsOnSecondClientHello expects
@@ -1071,7 +1090,7 @@ is
        and then (if Rejected
                  then
                    S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result /= Plaintext_Ready);
 
    procedure Verify_PSK_Binder
@@ -1086,6 +1105,7 @@ is
       Suite           : Unsigned_16;
       Client_Auth     : Boolean;
       Ticket_Sig      : Maybe_Sig_Scheme;
+      Ticket_Cli_Sig  : Maybe_Sig_Scheme;
       Ticket_PQ_Auth  : PQ_Auth_Level;
       Ticket_Cli_PQ   : PQ_Auth_Level;
       Found           : Boolean;
@@ -1101,6 +1121,7 @@ is
       Suite := 0;
       Client_Auth := False;
       Ticket_Sig := Scheme_None;
+      Ticket_Cli_Sig := Scheme_None;
       Ticket_PQ_Auth := PQ_Auth_None;
       Ticket_Cli_PQ := PQ_Auth_None;
 
@@ -1151,6 +1172,7 @@ is
                         Suite          := Plain.Suite;
                         Client_Auth    := Plain.Client_Auth;
                         Ticket_Sig     := Plain.Peer_Sig_Scheme;
+                        Ticket_Cli_Sig := Plain.Client_Sig_Scheme;
                         Ticket_PQ_Auth := Plain.PQ_Auth;
                         Ticket_Cli_PQ  := Plain.Client_PQ_Auth;
                         Found          := True;
@@ -1185,10 +1207,6 @@ is
             end if;
             --  The ticket key and plaintext secret have done their work;
             --  scrub both unconditionally (even if TEK_Found = False).
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (TEK);
-            Sanitize (Plain.Secret);
-            pragma Warnings (GNATProve, On, "statement has no effect");
          end;
       end if;
 
@@ -1210,6 +1228,27 @@ is
       --  4.2.11 lets us) and fall through to a full handshake, which will
       --  request and verify the client certificate.
       if Found and then Cfg.Require_Client_Cert and then not Client_Auth then
+         Found := False;
+      end if;
+
+      --  R7-M2: Stateless tickets cannot carry the client certificate chain
+      --  for live Verify_Peer callbacks or CRL checks; decline mTLS resumption
+      --  whenever either is active. For Verify_Sig_Algos, verify the sealed
+      --  Client_Sig_Scheme against the listener's current Verify_Sig_Algos.
+      if Found
+        and then (Cfg.Require_Client_Cert or else Client_Auth)
+        and then (Cfg.Verify_Peer /= null or else Cfg.CRLs /= null)
+      then
+         Found := False;
+      end if;
+      if Found
+        and then (Cfg.Require_Client_Cert or else Client_Auth)
+        and then Cfg.Verify_Sig_Algo_Count > 0
+        and then (Ticket_Cli_Sig = Scheme_None
+                  or else not Sig_Scheme_In_List
+                                (Ticket_Cli_Sig, Cfg.Verify_Sig_Algos,
+                                 Cfg.Verify_Sig_Algo_Count))
+      then
          Found := False;
       end if;
 
@@ -1247,9 +1286,6 @@ is
       --  ticket offered at 1.3, an unknown TEK, a forged or expired ticket,
       --  and a suite/client-auth mismatch handled above.
       if not Found then
-         pragma Warnings (GNATProve, Off, "statement has no effect");
-         Sanitize (PSK);
-         pragma Warnings (GNATProve, On, "statement has no effect");
          return;
       end if;
 
@@ -1258,9 +1294,6 @@ is
       --  fatal decrypt_error per BoringSSL convention (BoGo
       --  Resume-Server-BinderWrongLength) and RFC 8446 4.2.11.2.
       if S.HC.PSK.Binder_Len /= PSK_Len then
-         pragma Warnings (GNATProve, Off, "statement has no effect");
-         Sanitize (PSK);
-         pragma Warnings (GNATProve, On, "statement has no effect");
          Send_Alert_And_Error (S, Certificate_Verify_Failed, Result);
          Rejected := True;
          return;
@@ -1290,10 +1323,6 @@ is
                   HMAC384.HMAC_SHA_384
                     (Output => Expected, M => Trunc_Hash, K => Byte_Seq (Finished_Key));
                   Binder_OK := Equal (Expected, Bytes_48 (S.HC.PSK.Binder));
-                  pragma Warnings (GNATProve, Off, "statement has no effect");
-                  Sanitize (Byte_Seq (Binder_Key));
-                  Sanitize (Byte_Seq (Finished_Key));
-                  pragma Warnings (GNATProve, On, "statement has no effect");
                end;
             else
                declare
@@ -1307,10 +1336,6 @@ is
                   Key_Schedule.Derive_Finished_Key (Finished_Key, Byte_Seq (Binder_Key));
                   HMAC_SHA_256 (Output => Expected, M => Trunc_Hash, K => Byte_Seq (Finished_Key));
                   Binder_OK := Equal (Expected, Bytes_32 (S.HC.PSK.Binder (0 .. 31)));
-                  pragma Warnings (GNATProve, Off, "statement has no effect");
-                  Sanitize (Byte_Seq (Binder_Key));
-                  Sanitize (Byte_Seq (Finished_Key));
-                  pragma Warnings (GNATProve, On, "statement has no effect");
                end;
             end if;
          end if;
@@ -1320,6 +1345,7 @@ is
             S.HC.Using_PSK := True;
             S.Auth.PSK_Resumed := True;
             S.Auth.Resumed_Client_Auth := Client_Auth;
+            S.Auth.Client_Sig_Scheme := Ticket_Cli_Sig;
             S.HC.PSK.Value := PSK;
             S.HC.PSK.Value_Len := PSK_Len;
             S.HC.Negotiated_Sig_Algo := Ticket_Sig;
@@ -1331,9 +1357,6 @@ is
             Send_Alert_And_Error (S, Certificate_Verify_Failed, Result);
             Rejected := True;
          end if;
-         pragma Warnings (GNATProve, Off, "statement has no effect");
-         Sanitize (PSK);
-         pragma Warnings (GNATProve, On, "statement has no effect");
       end;
    end Verify_PSK_Binder;
 
@@ -1396,7 +1419,7 @@ is
        and then (if not Algo_OK
                  then
                    S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result /= Plaintext_Ready);
 
    procedure Negotiate_Sig_Algo
@@ -1553,7 +1576,7 @@ is
           and then S.Negotiated_Suite = S.Negotiated_Suite'Old
         else
           S.State = Error_State
-          and then not Has_Plaintext (S)
+          and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
           and then Result /= Plaintext_Ready)
    is
       --  Max: leaf + 8 intermediates, each up to 8 KB + 5 bytes overhead
@@ -1613,7 +1636,7 @@ is
           and then S.Negotiated_Suite = S.Negotiated_Suite'Old
         else
           S.State = Error_State
-          and then not Has_Plaintext (S)
+          and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
           and then Result /= Plaintext_Ready)
    is
       --  Derived, not threaded: H_Len from the negotiated suite makes the
@@ -1686,7 +1709,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
        and then (if not Handled then Server_Active (S) and then S.State = S.State'Old)
    is
       Need_HRR            : Boolean := False;
@@ -1752,6 +1775,31 @@ is
                return;
             end if;
          end;
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role     => Role_Server,
+               Version  => TLS_1_3,
+               HRR_Done => S.HC.HRR_Sent,
+               others   => <>);
+            Old_Lvl : constant Encryption_Level := S.Enc_Level;
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Hello_Retry_Request,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => 0,
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Hello_Retry then
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+            SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+              (S.State, SPARKTLS.State_Machine.Ev_Hello_Retry_Request, Old_Lvl, Ctx);
+         end;
          Set_State (S, Wait_Client_Hello_Retry);
          S.HC.HRR_Sent := True;
          --  RFC 8446 4.1.4: at-most-one-HRR invariant. After
@@ -1780,7 +1828,7 @@ is
         then Server_Active (S) and then S.State = S.State'Old
         else
           S.State = Error_State
-          and then not Has_Plaintext (S)
+          and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
           and then Result /= Plaintext_Ready)
    is
    begin
@@ -1859,7 +1907,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
    begin
       --  Build EncryptedExtensions (encrypted with server HS keys)
@@ -1969,6 +2017,34 @@ is
 
       --  Derive application keys now (using transcript through server Finished)
       Derive_App_Keys (S, TLS13_Suite (Flight_Suite));
+      pragma Assert_And_Cut (Server_Active (S));
+
+      declare
+         Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+           (Role        => Role_Server,
+            Version     => TLS_1_3,
+            PSK_Resumed => S.HC.Using_PSK,
+            HRR_Done    => S.HC.HRR_Sent,
+            others      => <>);
+         Old_Lvl : constant Encryption_Level := S.Enc_Level;
+         Next_St : Connection_State;
+         SM_OK   : Boolean;
+      begin
+         SPARKTLS.State_Machine.Guard_Transition
+           (From       => S.State,
+            Event      => SPARKTLS.State_Machine.Ev_Client_Hello,
+            Level      => S.Enc_Level,
+            Ctx        => Ctx,
+            Reasm_Used => 0,
+            Next       => Next_St,
+            OK         => SM_OK);
+         if not SM_OK or else Next_St /= Server_Hello_Sent then
+            Send_Alert_And_Error (S, Unexpected_Message, Result);
+            return;
+         end if;
+         SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+           (S.State, SPARKTLS.State_Machine.Ev_Client_Hello, Old_Lvl, Ctx);
+      end;
 
       Set_State (S, Server_Hello_Sent);
       Result := Has_Output;
@@ -1995,7 +2071,7 @@ is
         Post =>
           S.State not in Connected | Closing
           and then (if S.State = Error_State
-                    then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                    then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
       is
          SH_Buf             : Byte_Seq (0 .. Handshake.TLS13.Max_Server_Hello - 1);
          SH_Len             : N32;
@@ -2352,7 +2428,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
        and then Used (D.Reasm) = Used (D.Reasm)'Old;
 
    procedure Handle_Client_Cert_13
@@ -2395,12 +2471,306 @@ is
             Send_Encrypted_Alert (S, Certificate_Required, Result);
             return;
          end if;
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role                => Role_Server,
+               Version             => TLS_1_3,
+               PSK_Resumed         => S.HC.Using_PSK,
+               Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+               Client_Cert_Present => False,
+               others              => <>);
+            Old_Lvl : constant Encryption_Level := S.Enc_Level;
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Certificate,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => Used (D.Reasm),
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Finished then
+               Send_Encrypted_Alert (S, Unexpected_Message, Result);
+               return;
+            end if;
+            SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+              (S.State, SPARKTLS.State_Machine.Ev_Certificate, Old_Lvl, Ctx);
+         end;
          Set_State (S, Wait_Client_Finished);
       else
          S.Auth.Client_Cert_Presented := True;
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role                => Role_Server,
+               Version             => TLS_1_3,
+               PSK_Resumed         => S.HC.Using_PSK,
+               Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+               Client_Cert_Present => True,
+               others              => <>);
+            Old_Lvl : constant Encryption_Level := S.Enc_Level;
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Certificate,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => Used (D.Reasm),
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Cert_Verify then
+               Send_Encrypted_Alert (S, Unexpected_Message, Result);
+               return;
+            end if;
+            SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+              (S.State, SPARKTLS.State_Machine.Ev_Certificate, Old_Lvl, Ctx);
+         end;
          Set_State (S, Wait_Client_Cert_Verify);
       end if;
    end Handle_Client_Cert_13;
+
+   --  TLS-H2: Server-side mTLS revocation check against configured CRLs and
+   --  Revocation policy (TLS 1.3).
+   procedure Check_Client_Revocation_13
+     (Cfg      : in Ready_Config;
+      D        : in SPARKTLS.HS_Pool.HS_Data;
+      Cert_X   : in X509.Byte_Seq;
+      Verdict  : in Chain_Verdict;
+      OK       : out Boolean;
+      Fail_Err : out Error_Code)
+   with
+     Pre =>
+       Cfg.Trust /= null
+       and then Cfg.Get_Time /= null
+       and then Cert_X'First = 0
+       and then Cert_X'Last < X509.N32 (Max_Cert_DER)
+       and then X509.Spans_Valid (D.Peer_Leaf.Cert, Cert_X'Last)
+       and then Verdict.Result = Valid
+       and then Verdict.Anchor_Index < Cfg.Trust.Root_Count
+       and then Cfg.Trust.Roots (Verdict.Anchor_Index).Present
+       and then Verdict.Int_Path_Len <= Max_Validated_Chain_Ints
+       and then (for all K in 0 .. Verdict.Int_Path_Len - 1 =>
+                   Verdict.Int_Path (K) < D.Peer_Int_Count
+                   and then D.Peer_Ints (Verdict.Int_Path (K)).Present),
+     Post =>
+       (if OK and then Cfg.Revocation = Hard_Fail then Cfg.CRLs /= null)
+       and then (if not OK then
+                   Fail_Err in Certificate_Revoked
+                             | Bad_Certificate_Status_Response
+                             | Bad_Certificate)
+   is
+      Rev : SPARKTLS.Revocation.Decision;
+   begin
+      OK := False;
+      SPARKTLS.Revocation.Evaluate
+        (Policy              => Cfg.Revocation,
+         Staple_Asked        => False,
+         Allow_SHA1          => Cfg.Allow_SHA1_CertID,
+         Skew_Seconds        => Cfg.Revocation_Skew_Seconds,
+         CRLs                => Cfg.CRLs,
+         Now                 => Cfg.Get_Time.all,
+         Leaf_DER            => Cert_X,
+         Leaf                => D.Peer_Leaf.Cert,
+         Ints                => D.Peer_Ints,
+         Int_Count           => D.Peer_Int_Count,
+         Roots               => Cfg.Trust.Roots,
+         Root_Count          => Cfg.Trust.Root_Count,
+         Stapled             => D.Stapled_OCSP,
+         Stapled_Len         => 0,
+         Stapled_Too_Big     => False,
+         PQ_Policy           => Cfg.PQ_Policy,
+         Use_Validated_Chain => True,
+         Validated_Anchor    => Verdict.Anchor_Index,
+         Validated_Ints      => Verdict.Int_Path,
+         Validated_Int_Len   => Verdict.Int_Path_Len,
+         Min_RSA_Bits        => Cfg.Min_RSA_Bits,
+         Verdict             => Rev);
+      case Rev is
+         when SPARKTLS.Revocation.Proceed =>
+            OK := True;
+            Fail_Err := No_Error;
+         when SPARKTLS.Revocation.Fail_Revoked =>
+            Fail_Err := Certificate_Revoked;
+         when SPARKTLS.Revocation.Fail_Bad_Status =>
+            Fail_Err := Bad_Certificate_Status_Response;
+         when SPARKTLS.Revocation.Fail_No_Evidence =>
+            Fail_Err := Bad_Certificate;
+      end case;
+   end Check_Client_Revocation_13;
+
+   --  TLS-H2: Server-side mTLS client certificate policy, chain, revocation,
+   --  and application-veto validation for TLS 1.3 (mirrors Validate_Client_Cert_12).
+   procedure Validate_Client_Cert_13
+     (Cfg              : in Ready_Config;
+      D                : in SPARKTLS.HS_Pool.HS_Data;
+      Client_CV_Scheme : in Maybe_Sig_Scheme;
+      OK               : out Boolean;
+      Fail_Err         : out Error_Code;
+      Peer_PQ_Auth     : out PQ_Auth_Level;
+      Chain_Valid      : out Boolean)
+   with
+     Pre =>
+       X509.Spans_Valid (D.Peer_Leaf.Cert, D.Peer_Leaf.DER_Len - 1),
+     Post =>
+       (if OK
+          and then D.Peer_Leaf.Present
+          and then not Cfg.Skip_Verify
+          and then Cfg.Revocation = Hard_Fail
+        then Cfg.CRLs /= null)
+       and then (if not OK then
+                   Fail_Err in Bad_Certificate
+                             | Certificate_Revoked
+                             | Bad_Certificate_Status_Response
+                             | Certificate_Unknown)
+   is
+   begin
+      OK := False;
+      Fail_Err := Bad_Certificate;
+      Peer_PQ_Auth := PQ_Auth_None;
+      Chain_Valid := False;
+
+      if not D.Peer_Leaf.Present then
+         OK := True;
+         Fail_Err := No_Error;
+         return;
+      end if;
+
+      declare
+         Leaf_Last : constant X509.N32 := D.Peer_Leaf.DER_Len - 1;
+         Cert_X    : X509.Byte_Seq renames D.Peer_Leaf.DER (0 .. Leaf_Last);
+         VR        : Validation_Result;
+         Verdict   : Chain_Verdict;
+      begin
+         pragma Assert (Leaf_Last < X509.N32'Last);
+         pragma Assert (D.Peer_Leaf.DER_Len - 1 < X509.N32'Last);
+
+         VR :=
+           Validate_Leaf_Policy
+             (Leaf         => D.Peer_Leaf.Cert,
+              Leaf_DER     => Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
+              Hostname     => "",
+              Purpose      => Purpose_Client,
+              Mode         => Cfg.Verify_Mode,
+              Min_RSA_Bits => Cfg.Min_RSA_Bits);
+         if VR /= Valid then
+            return;
+         end if;
+
+         if Cfg.PQ_Policy /= PQ_Preferred
+           and then (not X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
+                     or else (Cfg.PQ_Policy = PQ_Pure_Only
+                              and then not X509.Is_Post_Quantum_Algorithm
+                                             (X509.Sig_Algorithm (D.Peer_Leaf.Cert))))
+         then
+            return;
+         end if;
+
+         if Is_PQ_Sig_Scheme (Client_CV_Scheme)
+           and then X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
+         then
+            if X509.Is_Post_Quantum_Algorithm (X509.Sig_Algorithm (D.Peer_Leaf.Cert)) then
+               Peer_PQ_Auth := PQ_Auth_Pure;
+            else
+               Peer_PQ_Auth := PQ_Auth_Hybrid;
+            end if;
+         else
+            Peer_PQ_Auth := PQ_Auth_None;
+         end if;
+
+         if not Cfg.Skip_Verify then
+            if Cfg.Trust = null or else Cfg.Get_Time = null then
+               return;
+            end if;
+
+            Verdict :=
+              Validate_Chain_Anchored
+                (Leaf_DER     => Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
+                 Leaf         => D.Peer_Leaf.Cert,
+                 Ints         => D.Peer_Ints,
+                 Int_Count    => D.Peer_Int_Count,
+                 Roots        => Cfg.Trust.Roots,
+                 Root_Count   => Cfg.Trust.Root_Count,
+                 Now          => Cfg.Get_Time.all,
+                 Hostname     => "",
+                 Purpose      => Purpose_Client,
+                 Mode         => Cfg.Verify_Mode,
+                 Min_RSA_Bits => Cfg.Min_RSA_Bits,
+                 PQ_Policy    => Cfg.PQ_Policy);
+            if Verdict.Result /= Valid then
+               return;
+            end if;
+
+            declare
+               Rev_OK  : Boolean;
+               Rev_Err : Error_Code;
+            begin
+               Check_Client_Revocation_13
+                 (Cfg      => Cfg,
+                  D        => D,
+                  Cert_X   => Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
+                  Verdict  => Verdict,
+                  OK       => Rev_OK,
+                  Fail_Err => Rev_Err);
+               if not Rev_OK then
+                  Fail_Err := Rev_Err;
+                  return;
+               end if;
+            end;
+
+            if Cfg.Verify_Peer /= null
+              and then not Cfg.Verify_Peer
+                             (Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
+                              D.Peer_Leaf.Cert,
+                              D.Peer_Ints,
+                              D.Peer_Int_Count,
+                              Cfg.Trust.Roots (Verdict.Anchor_Index).DER (0 .. Cfg.Trust.Roots (Verdict.Anchor_Index).DER_Len - 1),
+                              Cfg.Trust.Roots (Verdict.Anchor_Index).Cert,
+                              "",
+                              Purpose_Client)
+            then
+               Fail_Err := Certificate_Unknown;
+               return;
+            end if;
+
+            if Is_PQ_Sig_Scheme (Client_CV_Scheme)
+              and then X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
+            then
+               declare
+                  Chain_Pure : Boolean :=
+                    X509.Is_Post_Quantum_Algorithm (X509.Sig_Algorithm (D.Peer_Leaf.Cert))
+                    and then X509.Is_Post_Quantum_Algorithm
+                               (X509.PK_Algorithm (Cfg.Trust.Roots (Verdict.Anchor_Index).Cert))
+                    and then X509.Is_Post_Quantum_Algorithm
+                               (X509.Sig_Algorithm (Cfg.Trust.Roots (Verdict.Anchor_Index).Cert));
+               begin
+                  for K in 0 .. Verdict.Int_Path_Len - 1 loop
+                     declare
+                        Idx : constant Natural := Verdict.Int_Path (K);
+                     begin
+                        if not X509.Is_Post_Quantum_Algorithm
+                                 (X509.PK_Algorithm (D.Peer_Ints (Idx).Cert))
+                          or else not X509.Is_Post_Quantum_Algorithm
+                                        (X509.Sig_Algorithm (D.Peer_Ints (Idx).Cert))
+                        then
+                           Chain_Pure := False;
+                        end if;
+                     end;
+                  end loop;
+                  Peer_PQ_Auth := (if Chain_Pure then PQ_Auth_Pure else PQ_Auth_Hybrid);
+               end;
+            else
+               Peer_PQ_Auth := PQ_Auth_None;
+            end if;
+            Chain_Valid := True;
+         end if;
+
+         OK := True;
+         Fail_Err := No_Error;
+      end;
+   end Validate_Client_Cert_13;
 
    --  RFC 8446 4.4.3 server-side mTLS CertificateVerify handler.
    --  Reconstructs the signed Content (64 spaces || ctx_str || 0x00
@@ -2424,7 +2794,12 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
+       and then (if S.State /= Error_State
+                   and then D.Peer_Leaf.Present
+                   and then not Cfg.Skip_Verify
+                   and then Cfg.Revocation = Hard_Fail
+                 then Cfg.CRLs /= null)
        and then Used (D.Reasm) = Used (D.Reasm)'Old;
 
    procedure Handle_Client_CertVerify_13
@@ -2541,138 +2916,64 @@ is
 
       if D.Peer_Leaf.Present then
          declare
-            Leaf_Last : constant X509.N32 := D.Peer_Leaf.DER_Len - 1;
-            --  DER is X509.Byte_Seq (#101): validators take it directly.
-            Cert_X    : X509.Byte_Seq renames D.Peer_Leaf.DER (0 .. Leaf_Last);
-            VR        : Validation_Result;
-            Verdict   : Chain_Verdict;
+            Cert_OK     : Boolean;
+            Cert_Err    : Error_Code;
+            Peer_PQ     : PQ_Auth_Level;
+            Chain_Valid : Boolean;
          begin
-
-            pragma Assert (Leaf_Last < X509.N32'Last);
-            pragma Assert (D.Peer_Leaf.DER_Len - 1 < X509.N32'Last);
-
-            VR :=
-              Validate_Leaf_Policy
-                (Leaf     => D.Peer_Leaf.Cert,
-                 Leaf_DER => Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
-                 Hostname => "",
-                 Purpose  => Purpose_Client,
-                 Mode     => Cfg.Verify_Mode,
-                 Min_RSA_Bits => Cfg.Min_RSA_Bits);
-            if VR /= Valid then
-               Send_Encrypted_Alert (S, Bad_Certificate, Result);
+            Validate_Client_Cert_13
+              (Cfg              => Cfg,
+               D                => D,
+               Client_CV_Scheme => Client_CV_Scheme,
+               OK               => Cert_OK,
+               Fail_Err         => Cert_Err,
+               Peer_PQ_Auth     => Peer_PQ,
+               Chain_Valid      => Chain_Valid);
+            if not Cert_OK then
+               Send_Encrypted_Alert (S, Cert_Err, Result);
                pragma Assert (S.Last_Error /= Unexpected_Message);
                return;
             end if;
-
-            if Cfg.PQ_Policy /= PQ_Preferred
-              and then (not X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
-                        or else (Cfg.PQ_Policy = PQ_Pure_Only
-                                 and then not X509.Is_Post_Quantum_Algorithm
-                                                (X509.Sig_Algorithm (D.Peer_Leaf.Cert))))
-            then
-               Send_Encrypted_Alert (S, Bad_Certificate, Result);
-               pragma Assert (S.Last_Error /= Unexpected_Message);
-               return;
-            end if;
-
-            if Is_PQ_Sig_Scheme (Client_CV_Scheme)
-              and then X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
-            then
-               if X509.Is_Post_Quantum_Algorithm (X509.Sig_Algorithm (D.Peer_Leaf.Cert)) then
-                  S.HC.Peer_PQ_Auth := PQ_Auth_Pure;
-               else
-                  S.HC.Peer_PQ_Auth := PQ_Auth_Hybrid;
-               end if;
-            else
-               S.HC.Peer_PQ_Auth := PQ_Auth_None;
-            end if;
-
-            --  Skip_Verify is the explicit "require any client
-            --  certificate" mode: enforce leaf policy and proof of
-            --  possession, but do not require a trusted issuer chain.
-            if not Cfg.Skip_Verify then
-               if Cfg.Trust = null or else Cfg.Get_Time = null then
-                  Send_Encrypted_Alert (S, Bad_Certificate, Result);
-                  pragma Assert (S.Last_Error /= Unexpected_Message);
-                  return;
-               end if;
-
-               Verdict :=
-                 Validate_Chain_Anchored
-                   (Leaf_DER     => Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
-                    Leaf         => D.Peer_Leaf.Cert,
-                    Ints         => D.Peer_Ints,
-                    Int_Count    => D.Peer_Int_Count,
-                    Roots        => Cfg.Trust.Roots,
-                    Root_Count   => Cfg.Trust.Root_Count,
-                    Now          => Cfg.Get_Time.all,
-                    Hostname     => "",
-                    Purpose      => Purpose_Client,
-                    Mode         => Cfg.Verify_Mode,
-                    Min_RSA_Bits => Cfg.Min_RSA_Bits,
-                    PQ_Policy    => Cfg.PQ_Policy);
-               --  Application veto (Config.Verify_Peer): consulted only
-               --  after the core accepted the chain, never when
-               --  Skip_Verify is set.
-               if Verdict.Result /= Valid then
-                  Send_Encrypted_Alert (S, Bad_Certificate, Result);
-                  pragma Assert (S.Last_Error /= Unexpected_Message);
-                  return;
-               end if;
-               if Cfg.Verify_Peer /= null
-                 and then not Cfg.Verify_Peer
-                                (Cert_X (0 .. D.Peer_Leaf.DER_Len - 1),
-                                 D.Peer_Leaf.Cert,
-                                 D.Peer_Ints,
-                                 D.Peer_Int_Count,
-                                 Cfg.Trust.Roots (Verdict.Anchor_Index).DER (0 .. Cfg.Trust.Roots (Verdict.Anchor_Index).DER_Len - 1),
-                                 Cfg.Trust.Roots (Verdict.Anchor_Index).Cert,
-                                 "",
-                                 Purpose_Client)
-               then
-                  Send_Encrypted_Alert (S, Certificate_Unknown, Result);
-                  pragma Assert (S.Last_Error /= Unexpected_Message);
-                  return;
-               end if;
-
-               if Is_PQ_Sig_Scheme (Client_CV_Scheme)
-                 and then X509.Is_Post_Quantum_Algorithm (X509.PK_Algorithm (D.Peer_Leaf.Cert))
-               then
-                  declare
-                     Chain_Pure : Boolean :=
-                       X509.Is_Post_Quantum_Algorithm (X509.Sig_Algorithm (D.Peer_Leaf.Cert))
-                       and then X509.Is_Post_Quantum_Algorithm
-                                  (X509.PK_Algorithm (Cfg.Trust.Roots (Verdict.Anchor_Index).Cert))
-                       and then X509.Is_Post_Quantum_Algorithm
-                                  (X509.Sig_Algorithm (Cfg.Trust.Roots (Verdict.Anchor_Index).Cert));
-                  begin
-                     for K in 0 .. Verdict.Int_Path_Len - 1 loop
-                        declare
-                           Idx : constant Natural := Verdict.Int_Path (K);
-                        begin
-                           if not X509.Is_Post_Quantum_Algorithm
-                                    (X509.PK_Algorithm (D.Peer_Ints (Idx).Cert))
-                             or else not X509.Is_Post_Quantum_Algorithm
-                                           (X509.Sig_Algorithm (D.Peer_Ints (Idx).Cert))
-                           then
-                              Chain_Pure := False;
-                           end if;
-                        end;
-                     end loop;
-                     S.HC.Peer_PQ_Auth := (if Chain_Pure then PQ_Auth_Pure else PQ_Auth_Hybrid);
-                  end;
-               else
-                  S.HC.Peer_PQ_Auth := PQ_Auth_None;
-               end if;
+            S.HC.Peer_PQ_Auth := Peer_PQ;
+            if Chain_Valid then
                S.Auth.Client_Cert_Chain_Valid := True;
+               S.Auth.Revocation_Checked      := True;
+               S.Auth.Verify_Peer_OK          := True;
             end if;
             S.Auth.Client_Cert_Verify_OK := True;
             S.Auth.Client_Sig_Scheme := Client_CV_Scheme;
          end;
       end if;
 
+      declare
+         Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+           (Role                => Role_Server,
+            Version             => TLS_1_3,
+            PSK_Resumed         => S.HC.Using_PSK,
+            Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+            Client_Cert_Present => S.Auth.Client_Cert_Presented,
+            others              => <>);
+         Old_Lvl : constant Encryption_Level := S.Enc_Level;
+         Next_St : Connection_State;
+         SM_OK   : Boolean;
+      begin
+         SPARKTLS.State_Machine.Guard_Transition
+           (From       => S.State,
+            Event      => SPARKTLS.State_Machine.Ev_Certificate_Verify,
+            Level      => S.Enc_Level,
+            Ctx        => Ctx,
+            Reasm_Used => Used (D.Reasm),
+            Next       => Next_St,
+            OK         => SM_OK);
+         if not SM_OK or else Next_St /= Wait_Client_Finished then
+            Send_Encrypted_Alert (S, Unexpected_Message, Result);
+            return;
+         end if;
+         SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+           (S.State, SPARKTLS.State_Machine.Ev_Certificate_Verify, Old_Lvl, Ctx);
+      end;
       Set_State (S, Wait_Client_Finished);
+      pragma Assert (S.State = Wait_Client_Finished);
    end Handle_Client_CertVerify_13;
 
    ----------------------------------------------------------------------------
@@ -3018,7 +3319,13 @@ is
                   return;
                end if;
 
-               if Inner_Type /= 16#16# then
+               if Inner_Type = 16#15# and then Plain_Len = 2 then
+                  --  RFC 8446 §6: Encrypted alert from peer during client auth;
+                  --  close without sending alert-on-alert (L3).
+                  Enter_Error_State (S, Error_From_Alert (Plaintext (1)));
+                  Result := Error_Alert;
+                  return;
+               elsif Inner_Type /= 16#16# then
                   declare
                      Ignored_A : N32;
                   begin
@@ -3054,6 +3361,10 @@ is
                   Pos             : N32 := 0;
                begin
                   Result := OK;
+                  --  Bracket any NST emitted on Client Finished completion so
+                  --  trailing bytes after Finished (L2) roll back the NST via
+                  --  Abort_Flight inside Fail_With_App_Alert.
+                  Begin_Flight (S);
                   if Used (D.Reasm) > 0 then
                      Continue_Client_Auth_Reasm (Plaintext, Plain_Len_Const, Pos, Result);
                      --  RFC 8446 4.4.4 / 5.1: if a fragmented Client Finished
@@ -3065,6 +3376,7 @@ is
                         return;
                      end if;
                      if Result /= OK or else S.State = Error_State then
+                        End_Flight (S, Failed => S.State = Error_State);
                         return;
                      end if;
                   end if;
@@ -3092,6 +3404,8 @@ is
                   --  (BoGo TrailingDataWithFinished: unexpected_message).
                   if S.State = Connected and then Pos < Plain_Len_Const then
                      Fail_With_App_Alert (S, AD_Unexpected_Message, Unexpected_Message, Result);
+                  else
+                     End_Flight (S, Failed => S.State = Error_State);
                   end if;
                   pragma
                     Assert_And_Cut
@@ -3240,10 +3554,6 @@ is
             PSK_Sealed := Bytes_48 (PSK_Out);
             S.Res_Master := Bytes_48 (Res_Master);
             pragma Warnings (On, "value conversion implemented by copy");
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Byte_Seq (Res_Master));
-            Sanitize (Byte_Seq (PSK_Out));
-            pragma Warnings (GNATProve, On, "statement has no effect");
             Sec_Len := 48;
             S.Res_Master_Len := 48;
          end;
@@ -3263,10 +3573,6 @@ is
                PSK_Sealed (I) := PSK_Out (I);
                S.Res_Master (I) := Res_Master (I);
             end loop;
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Byte_Seq (Res_Master));
-            Sanitize (Byte_Seq (PSK_Out));
-            pragma Warnings (GNATProve, On, "statement has no effect");
             Sec_Len := 32;
             S.Res_Master_Len := 32;
          end;
@@ -3274,8 +3580,15 @@ is
 
       --  Seal the PSK into a stateless ticket under the active TEK. Fail
       --  closed without a clock (RFC 8446 4.6.1: an untimestamped ticket
-      --  cannot enforce its 7-day / 3600 s maximum lifetime).
-      if S.HC.Cfg.Get_Active_TEK /= null and then S.HC.Cfg.Get_Time /= null then
+      --  cannot enforce its 7-day / 3600 s maximum lifetime). Also suppress
+      --  stateless mTLS ticket issuance when Verify_Peer or CRLs require live
+      --  certificate verification (R7-M2).
+      if S.HC.Cfg.Get_Active_TEK /= null
+        and then S.HC.Cfg.Get_Time /= null
+        and then not ((Client_Auth or else S.HC.Cfg.Require_Client_Cert)
+                      and then (S.HC.Cfg.Verify_Peer /= null
+                                or else S.HC.Cfg.CRLs /= null))
+      then
          declare
             Key_ID     : Byte_Seq (0 .. 3) := (others => 0);
             TEK        : Byte_Seq (0 .. 31) := (others => 0);
@@ -3299,9 +3612,10 @@ is
                   Plain.Suite       := Wire_Of (S.Negotiated_Suite);
                   Plain.Created_At  := Now_Sec;
                   Plain.Kind            := SPARKTLS.Tickets.Kind_TLS13;
-                  Plain.Client_Auth     := Client_Auth;
-                  Plain.Peer_Sig_Scheme := S.HC.Negotiated_Sig_Algo;
-                  Plain.PQ_Auth         := S.HC.Local_PQ_Auth;
+                  Plain.Client_Auth       := Client_Auth;
+                  Plain.Peer_Sig_Scheme   := S.HC.Negotiated_Sig_Algo;
+                  Plain.Client_Sig_Scheme := (if Client_Auth then S.Auth.Client_Sig_Scheme else Scheme_None);
+                  Plain.PQ_Auth           := S.HC.Local_PQ_Auth;
                   Plain.Client_PQ_Auth  := (if Client_Auth then S.HC.Peer_PQ_Auth else PQ_Auth_None);
                   --  Also sealed: the NST's ticket_age_add (RFC 8446 4.2.11
                   --  age recovery on resume), the SNI this ticket is issued
@@ -3321,15 +3635,8 @@ is
                end if;
             end if;
             --  Sealed: the stack copies of the key and the secret go.
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (TEK);
-            Sanitize (Plain.Secret);
-            pragma Warnings (GNATProve, On, "statement has no effect");
          end;
       end if;
-      pragma Warnings (GNATProve, Off, "statement has no effect");
-      Sanitize (PSK_Sealed);
-      pragma Warnings (GNATProve, On, "statement has no effect");
    end Store_Resumption_Secrets;
 
    --  NewSessionTicket (RFC 8446 4.6.1): issued only when the client
@@ -3573,7 +3880,7 @@ is
          declare
             Connected_OK : Boolean;
          begin
-            Commit_Connected_State (S, Connected_OK);
+            Commit_Connected_State (S, Connected_OK, Reasm_Used => Used (D.Reasm));
             if not Connected_OK then
                Result := Error_Alert;
                return;
@@ -4009,18 +4316,40 @@ is
 
    procedure Reset_Post_HS_Reasm (S : in out Session)
    with
+     Pre  => S.State /= Error_State or else Error_State_Scrubbed (S),
      Post =>
        Post_HS_Reasm.Used (S.Post_HS) = 0
        and then S.State = S.State'Old
+       and then S.Enc_Level = S.Enc_Level'Old
        and then Auth_Invariant (S) = Auth_Invariant (S)'Old
        and then Policy_Invariant (S) = Policy_Invariant (S)'Old
        and then Key_Invariant (S) = Key_Invariant (S)'Old
-       and then Has_Plaintext (S) = Has_Plaintext (S)'Old;
+       and then Has_Plaintext (S) = Has_Plaintext (S)'Old
+       and then (if S.State = Error_State then Error_State_Scrubbed (S));
 
    procedure Reset_Post_HS_Reasm (S : in out Session) is
    begin
-      Post_HS_Reasm.Reset (S.Post_HS);
+      if S.State = Error_State then
+         Lemma_Error_State_Scrubbed_Fields (S);
+      else
+         Post_HS_Reasm.Reset (S.Post_HS);
+      end if;
    end Reset_Post_HS_Reasm;
+
+   procedure Append_Post_HS_Reasm (S : in out Session; Chunk : in Post_HS_Reasm.Wire_Chunk)
+   with
+     Pre  =>
+       Chunk'Length <= Post_HS_Reasm.Free_Space (S.Post_HS)
+       and then S.State in Connected | Closing
+       and then Session_Security_Invariant (S),
+     Post =>
+       S.State = S.State'Old
+       and then Session_Security_Invariant (S);
+
+   procedure Append_Post_HS_Reasm (S : in out Session; Chunk : in Post_HS_Reasm.Wire_Chunk) is
+   begin
+      Post_HS_Reasm.Append (S.Post_HS, Chunk);
+   end Append_Post_HS_Reasm;
 
    --  RFC 8446 4.6.3. The peer's KeyUpdate rotates its WRITE key, which
    --  for a server is S.Client_App (our read direction). A request_update
@@ -4044,7 +4373,8 @@ is
        Session_Security_Invariant (S)
        and then (if S.State = Error_State then Result /= Plaintext_Ready)
        and then (if Result = OK
-                 then S.Client_App.Counter = 0
+                 then S.State = S.State'Old
+                      and then S.Client_App.Counter = 0
                       and then S.Server_App = S.Server_App'Old
                       and then S.Server_App_Secret = S.Server_App_Secret'Old
                       and then SPARKTLSCrypto.AES_GCM."=" (S.Write_GCM, S.Write_GCM'Old));
@@ -4142,10 +4472,14 @@ is
    procedure Dispatch_Post_HS_Message
      (S : in out Session; Was_Key_Update : out Boolean; Result : out Action)
    with
-     Pre  => Post_HS_Reasm.Has_Message (S.Post_HS) and then Session_Security_Invariant (S),
+     Pre  =>
+       Post_HS_Reasm.Has_Message (S.Post_HS)
+       and then S.State in Connected | Closing
+       and then Session_Security_Invariant (S),
      Post =>
        Post_HS_Reasm.Used (S.Post_HS) = 0
        and then Session_Security_Invariant (S)
+       and then (if Result = OK then S.State = S.State'Old)
        and then (if S.State = Error_State then Result /= Plaintext_Ready);
 
    procedure Dispatch_Post_HS_Message
@@ -4201,6 +4535,7 @@ is
       while Pos < Plain_Len loop
          pragma Loop_Invariant (Pos <= Plain_Len);
          pragma Loop_Invariant (Result = OK);
+         pragma Loop_Invariant (S.State in Connected | Closing);
          pragma Loop_Invariant (Session_Security_Invariant (S));
 
          --  Same ADT idiom as the client twin: Wanted/Append derive all
@@ -4211,15 +4546,15 @@ is
               N32'Min (N32'Min (Wanted (S.Post_HS), Free_Space (S.Post_HS)), Plain_Len - Pos);
          begin
             if Take > 0 then
-               Append
-                 (S.Post_HS, Plaintext (Plaintext'First + Pos .. Plaintext'First + Pos + Take - 1));
+               Append_Post_HS_Reasm
+                 (S, Plaintext (Plaintext'First + Pos .. Plaintext'First + Pos + Take - 1));
                Pos := Pos + Take;
             end if;
             pragma Assert (Session_Security_Invariant (S));
 
             if Message_Too_Large (S.Post_HS) or else (Take = 0 and then not Has_Message (S.Post_HS))
             then
-               Reset (S.Post_HS);
+               Reset_Post_HS_Reasm (S);
                Send_Encrypted_Alert (S, Decode_Error, Result);
                return;
             end if;
@@ -4244,6 +4579,14 @@ is
                end;
             end if;
          end;
+         pragma Assert_And_Cut
+           (Pos <= Plain_Len
+            and then Result = OK
+            and then S.State in Connected | Closing
+            and then Session_Security_Invariant (S)
+            and then Plaintext'First = 0
+            and then Plaintext'Last < IO_Buffer_Capacity
+            and then Plain_Len <= N32 (Plaintext'Length));
       end loop;
    end Process_Post_HS_Handshake_Bytes;
 
@@ -4512,7 +4855,9 @@ is
                   --  unexpected_message (tlsfuzzer empty-alert); a 1-byte
                   --  alert below is a truncated one, decode_error.
                   Send_Encrypted_Alert (S, Unexpected_Message, Result);
-               elsif Plain_Len < 2 then
+               elsif Plain_Len /= 2 then
+                  --  RFC 8446 5.1: alert records MUST contain a single 2-byte
+                  --  alert (neither fragmented nor coalesced).
                   declare
                      Ignored_A : N32;
                   begin
@@ -4555,14 +4900,56 @@ is
                            Output    => S.Output,
                            Bytes_Out => Ignored_A);
                      end;
+                     declare
+                        Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                          (Role    => Role_Server,
+                           Version => TLS_1_3,
+                           others  => <>);
+                        Next_St : Connection_State;
+                        SM_OK   : Boolean;
+                     begin
+                        SPARKTLS.State_Machine.Guard_Transition
+                          (From       => S.State,
+                           Event      => SPARKTLS.State_Machine.Ev_Close_Notify,
+                           Level      => S.Enc_Level,
+                           Ctx        => Ctx,
+                           Reasm_Used => 0,
+                           Next       => Next_St,
+                           OK         => SM_OK);
+                        pragma Assert (SM_OK and then Next_St = Closing);
+                     end;
                      Set_State (S, Closing);
+                     pragma
+                       Assert
+                         (S.State = Closing
+                          and then Auth_Invariant (S)
+                          and then Policy_Invariant (S)
+                          and then Key_Invariant (S));
+                  else
+                     --  TLS-M7: Already in Closing; peer's answering
+                     --  close_notify completes clean shutdown -> Closed.
+                     declare
+                        Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                          (Role    => Role_Server,
+                           Version => TLS_1_3,
+                           others  => <>);
+                        Next_St : Connection_State;
+                        SM_OK   : Boolean;
+                     begin
+                        SPARKTLS.State_Machine.Guard_Transition
+                          (From       => S.State,
+                           Event      => SPARKTLS.State_Machine.Ev_Close_Notify,
+                           Level      => S.Enc_Level,
+                           Ctx        => Ctx,
+                           Reasm_Used => 0,
+                           Next       => Next_St,
+                           OK         => SM_OK);
+                        pragma Assert (SM_OK and then Next_St = Closed);
+                     end;
+                     Set_State (S, Closed);
+                     Sanitize_Keys (S);
+                     pragma Assert (S.State = Closed and then Session_Secrets_Zeroed (S));
                   end if;
-                  pragma
-                    Assert
-                      (S.State in Connected | Closing
-                       and then Auth_Invariant (S)
-                       and then Policy_Invariant (S)
-                       and then Key_Invariant (S));
                   if Output_Pending (S) > 0 then
                      Result := Has_Output;
                   else
@@ -4634,6 +5021,36 @@ is
             if Output_Pending (S) > 0 then
                Result := Has_Output;
             else
+               declare
+                  Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                    (Role           => Role_Server,
+                     Version        => TLS_1_3,
+                     PSK_Resumed    => S.HC.Using_PSK,
+                     Cert_Requested => S.HC.Cfg.Request_Client_Cert,
+                     others         => <>);
+                  Old_Lvl : constant Encryption_Level := S.Enc_Level;
+                  Next_St : Connection_State;
+                  SM_OK   : Boolean;
+               begin
+                  SPARKTLS.State_Machine.Guard_Transition
+                    (From       => S.State,
+                     Event      => SPARKTLS.State_Machine.Ev_Finished,
+                     Level      => S.Enc_Level,
+                     Ctx        => Ctx,
+                     Reasm_Used => 0,
+                     Next       => Next_St,
+                     OK         => SM_OK);
+                  if not SM_OK
+                    or else (if S.HC.Cfg.Request_Client_Cert and not S.HC.Using_PSK
+                             then Next_St /= Wait_Client_Certificate
+                             else Next_St /= Wait_Client_Finished)
+                  then
+                     Send_Encrypted_Alert (S, Unexpected_Message, Result);
+                     return;
+                  end if;
+                  SPARKTLS.State_Machine.Lemma_Level_Matches_RFC8446
+                    (S.State, SPARKTLS.State_Machine.Ev_Finished, Old_Lvl, Ctx);
+               end;
                if S.HC.Cfg.Request_Client_Cert and not S.HC.Using_PSK then
                   Set_State (S, Wait_Client_Certificate);
                else

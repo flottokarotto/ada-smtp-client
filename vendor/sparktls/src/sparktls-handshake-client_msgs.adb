@@ -559,10 +559,6 @@ is
                                              K      => Byte_Seq (Finished_K48));
                                           Result (Binder_Offset .. Binder_Offset + 47) :=
                                             Binder_V48;
-                                          pragma Warnings (GNATProve, Off, "statement has no effect");
-                                          Sanitize (Byte_Seq (Binder_Key48));
-                                          Sanitize (Byte_Seq (Finished_K48));
-                                          pragma Warnings (GNATProve, On, "statement has no effect");
                                        end;
                                     else
                                        declare
@@ -583,10 +579,6 @@ is
                                              K      => Byte_Seq (Finished_Key));
                                           Result (Binder_Offset .. Binder_Offset + 31) :=
                                             Binder_Val;
-                                          pragma Warnings (GNATProve, Off, "statement has no effect");
-                                          Sanitize (Byte_Seq (Binder_Key));
-                                          Sanitize (Byte_Seq (Finished_Key));
-                                          pragma Warnings (GNATProve, On, "statement has no effect");
                                        end;
                                     end if;
                                  end;
@@ -1365,6 +1357,58 @@ is
       OK := True;
    end Generate_CH_Ephemerals;
 
+   --  Policy gate for offering a stored TLS 1.2 session ticket in ClientHello.
+   --  Kept out-of-line so To_Suite / Suite_Allowed do not expand into every
+   --  downstream RFLX VC in Build_Client_Hello.
+   function TLS12_Ticket_Resumable (Cfg : Config) return Boolean
+   with
+     Post => (if TLS12_Ticket_Resumable'Result then Cfg.TLS12_Resume_Ticket.Valid);
+
+   function TLS12_Ticket_Resumable (Cfg : Config) return Boolean is
+      T : Session_Ticket_12 renames Cfg.TLS12_Resume_Ticket;
+   begin
+      if not T.Valid
+        or else To_Suite (T.Suite) not in TLS12_Suite
+        or else not Suite_Allowed (Cfg.Algorithms, To_Suite (T.Suite))
+        or else (Cfg.Algorithms = SPARKTLS.FIPS and then T.EMS /= EMS_Negotiated)
+        --  RFC 6066 3: offer the stored ticket only for the host it was
+        --  issued under (the server MUST NOT resume under a different name).
+        or else not Same_Hostname (T.Server_Name, Cfg.Server_Name)
+      then
+         return False;
+      end if;
+      --  Enforce Verify_Sig_Algos on resumed TLS 1.2 tickets (L4 / R7-M1):
+      --  fail closed if the ticket did not record a peer signature scheme.
+      if Cfg.Verify_Sig_Algo_Count > 0
+        and then (T.Peer_Sig_Scheme = Scheme_None
+                  or else not Sig_Scheme_In_List
+                                (T.Peer_Sig_Scheme, Cfg.Verify_Sig_Algos,
+                                 Cfg.Verify_Sig_Algo_Count))
+      then
+         return False;
+      end if;
+      --  Enforce RFC 5077 lifetime_hint whenever a non-zero hint was supplied:
+      --  fail closed if the ticket lacks Received_At or no clock is configured.
+      if T.Lifetime_Hint > 0 then
+         if T.Received_At = 0 or else Cfg.Get_Time = null then
+            return False;
+         end if;
+         declare
+            Now      : constant Unsigned_64 :=
+              SPARKTLS.Tickets.To_Unix_Seconds (Cfg.Get_Time.all);
+            Cap_Life : constant Unsigned_32 :=
+              Unsigned_32'Min (T.Lifetime_Hint, 604_800);
+         begin
+            if Now < T.Received_At
+              or else Now - T.Received_At >= Unsigned_64 (Cap_Life)
+            then
+               return False;
+            end if;
+         end;
+      end if;
+      return True;
+   end TLS12_Ticket_Resumable;
+
    procedure Build_Client_Hello
      (Ticket     : in Session_Ticket;
       Get_Time   : in Get_Time_Fn;
@@ -1511,12 +1555,7 @@ is
 
       TLS12_Ticket_Data_Len : constant TLS12_Ticket_Data_Len_Range :=
         (if Offer_TLS12_Ticket
-           and then HC.Cfg.TLS12_Resume_Ticket.Valid
-           --  RFC 6066 3: offer the stored ticket only for the host it
-           --  was issued under (the server MUST NOT resume under a different
-           --  name, so offering it would waste the ticket and leak that we hold
-           --  one for another host). Same_Hostname is the 1.3 client's gate too.
-           and then Same_Hostname (HC.Cfg.TLS12_Resume_Ticket.Server_Name, HC.Cfg.Server_Name)
+           and then TLS12_Ticket_Resumable (HC.Cfg)
          then HC.Cfg.TLS12_Resume_Ticket.Ticket_Len
          else 0);
       TLS12_Ticket_Ext_Len  : constant N32 :=
@@ -1983,6 +2022,7 @@ is
                end;
             end if;
             HC.T12.Sent_Ticket_Ext := True;
+            HC.T12.Offered_Resume_Ticket := TLS12_Ticket_Data_Len > 0;
          end if;
 
          --  extended_master_secret (RFC 7627, tag 0x0017). Empty body.
@@ -3118,7 +3158,8 @@ is
    --  bytes, exactly as the former hand parser did. This is the only alert
    --  selection the RFLX Well_Formed_Message verdict cannot make on its
    --  own, because it does not distinguish the reasons for rejection.
-   --    legacy_version /= 0x0303       -> No_Error (caller: handshake_failure)
+   --    legacy_version /= 0x0303       -> Protocol_Version (RFC 8446 4.1.3/4.2.1,
+   --                                      RFC 5246 7.2.2)
    --    legacy_compression_method /= 0 -> Illegal_Parameter (RFC 5246 6.2.2,
    --                                      BoGo InvalidCompressionMethod)
    --    anything else                  -> Decode_Error (truncated fields,
@@ -3132,7 +3173,7 @@ is
       Off     : N32;
    begin
       if Data (BS) /= 16#03# or else Data (BS + 1) /= 16#03# then
-         return No_Error;
+         return Protocol_Version;
       end if;
       Sid_Len := N32 (Data (BS + 34));
       if Sid_Len > 32 then

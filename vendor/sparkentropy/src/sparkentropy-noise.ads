@@ -22,7 +22,9 @@ is
      (State : in out Entropy_State;
       Loops : Natural)
    with Post => SHAKE.SHAKE256.State_Of (State.Pool) =
-                  SHAKE.SHAKE256.State_Of (State.Pool'Old);
+                  SHAKE.SHAKE256.State_Of (State.Pool'Old)
+                and then State.Timer_GCD = State.Timer_GCD'Old
+                and then State.Initialized = State.Initialized'Old;
 
    --  Run the memory noise source: pseudo-random walk over buffer.
    --  Uses xoshiro128** to select addresses.
@@ -30,7 +32,16 @@ is
      (State : in out Entropy_State;
       Loops : Natural)
    with Post => SHAKE.SHAKE256.State_Of (State.Pool) =
-                  SHAKE.SHAKE256.State_Of (State.Pool'Old);
+                  SHAKE.SHAKE256.State_Of (State.Pool'Old)
+                and then State.Timer_GCD = State.Timer_GCD'Old
+                and then State.Initialized = State.Initialized'Old;
+
+   --  Compute elapsed ticks from T1 to T2 with 64-bit modular wraparound
+   --  handling. Deltas >= 2**63 indicate a backward timer jump (non-monotonic
+   --  TSC) and are mapped to 0 so the stuck test rejects them (ENT-M1).
+   function Compute_Delta (T1, T2 : U64) return U64
+   is (if (T2 - T1) >= 2 ** 63 then 0 else T2 - T1)
+   with Post => Compute_Delta'Result < 2 ** 63;
 
    --  Collect one jitter sample: run both noise sources,
    --  measure time delta, feed into sponge.
@@ -42,6 +53,8 @@ is
    with Pre  => SHAKE.SHAKE256.State_Of (State.Pool) =
                   SHAKE.SHAKE256.Updating,
         Post => SHAKE.SHAKE256.State_Of (State.Pool) =
-                  SHAKE.SHAKE256.Updating;
+                  SHAKE.SHAKE256.Updating
+                and then State.Timer_GCD = State.Timer_GCD'Old
+                and then State.Initialized = State.Initialized'Old;
 
 end SPARKEntropy.Noise;

@@ -450,6 +450,12 @@ is
       Closed,
       Error_State);
 
+   --  RFC 8446 5 / RFC 5246 6.1 record-layer encryption epoch.
+   type Encryption_Level is
+     (Level_Initial,      --  plaintext records (pre-SH / pre-CCS)
+      Level_Handshake,    --  TLS 1.3 handshake traffic keys
+      Level_Application); --  application traffic keys (post-Finished / post-CCS)
+
    ----------------------------------------------------------------------------
    --  Protocol requirements as ghost functions (RFC 8446)
    --
@@ -838,7 +844,10 @@ is
    function Sig_Scheme_Has_Strong_Hash_RFC_5246_7_4_1_4_1
      (Scheme : Maybe_Sig_Scheme) return Boolean
    is (Scheme
-       in Sig_RSA_PSS_SHA256
+       in Sig_RSA_PKCS1_SHA256
+        | Sig_RSA_PKCS1_SHA384
+        | Sig_RSA_PKCS1_SHA512
+        | Sig_RSA_PSS_SHA256
         | Sig_RSA_PSS_SHA384
         | Sig_RSA_PSS_SHA512
         | Sig_ECDSA_P256_SHA256
@@ -1165,7 +1174,10 @@ is
      Predicate =>
        (if Pool_Entry.Present
         then
-          Pool_Entry.DER_Len > 0 and X509.Spans_Valid (Pool_Entry.Cert, Pool_Entry.DER_Len - 1));
+          Pool_Entry.DER_Len > 0
+          and then X509.Spans_Valid (Pool_Entry.Cert, Pool_Entry.DER_Len - 1)
+          and then X509.Name_Constraints_Vetted_In
+                     (Pool_Entry.DER, Pool_Entry.DER_Len, Pool_Entry.Cert));
 
    type Cert_Pool is array (0 .. Max_Pool_Size - 1) of Pool_Entry;
    type Used_Set is array (0 .. Max_Pool_Size - 1) of Boolean;
@@ -1475,12 +1487,13 @@ is
    Max_Peer_CA_Names : constant := 1024;
 
    --  Does the peer's certificate_authorities list name an issuer of Id's
-   --  chain? CA_Names is the wire list -- 2-byte-length-prefixed DER
-   --  DistinguishedNames, with or without the outer 2-byte list length --
-   --  and an entry matches when its Name content equals the issuer Name of
-   --  the leaf or of any configured intermediate.
+   --  chain? CA_Names is the sequence of 2-byte-length-prefixed DER
+   --  DistinguishedNames ([DN_Len(2) || DER_DN]*, outer list length already
+   --  stripped) and an entry matches when its Name content equals the issuer
+   --  Name of the leaf or of any configured intermediate.
    function Identity_Issuer_In (Id : Identity; CA_Names : Byte_Seq) return Boolean
-   with Pre => CA_Names'Length <= Max_Peer_CA_Names and then Id.Int_Count <= Max_Pool_Size;
+   with Pre  => CA_Names'Length <= Max_Peer_CA_Names and then Id.Int_Count <= Max_Pool_Size,
+        Post => (if Identity_Issuer_In'Result then CA_Names'Length >= 4);
 
    ----------------------------------------------------------------------------
    --  SNI-based certificate selection (RFC 6066 3, RFC 8446 4.4.2.4)
@@ -1665,15 +1678,17 @@ is
    type EMS_Status is (EMS_Absent, EMS_Negotiated);
 
    type Session_Ticket_12 is record
-      Ticket        : Byte_Seq (0 .. Max_TLS12_Ticket_Len - 1) := (others => 0);
-      Ticket_Len    : N32 range 0 .. Max_TLS12_Ticket_Len := 0;
-      Master_Secret : Byte_Seq (0 .. 47) := (others => 0);
-      Suite         : Unsigned_16 := 0;
-      Lifetime_Hint : Unsigned_32 := 0;   --  seconds (from server)
-      Server_Name   : Hostname_Buf := (Len => 0, Data => (others => ' '));
+      Ticket          : Byte_Seq (0 .. Max_TLS12_Ticket_Len - 1) := (others => 0);
+      Ticket_Len      : N32 range 0 .. Max_TLS12_Ticket_Len := 0;
+      Master_Secret   : Byte_Seq (0 .. 47) := (others => 0);
+      Suite           : Unsigned_16 := 0;
+      Lifetime_Hint   : Unsigned_32 := 0;   --  seconds (from server)
+      Received_At     : Unsigned_64 := 0;   --  Unix seconds when cached (0 if unknown)
+      Peer_Sig_Scheme : Maybe_Sig_Scheme := Scheme_None;
+      Server_Name     : Hostname_Buf := (Len => 0, Data => (others => ' '));
       --  RFC 7627 5.3 resumption consistency; see EMS_Status above.
-      EMS           : EMS_Status := EMS_Absent;
-      Valid         : Boolean := False;
+      EMS             : EMS_Status := EMS_Absent;
+      Valid           : Boolean := False;
    end record;
 
    ----------------------------------------------------------------------------
@@ -2446,6 +2461,10 @@ is
       Peer_Cert_Types       : Byte_Seq (0 .. 15) := (others => 0);
       Peer_Cert_Types_Len   : N32 range 0 .. 16 := 0;
       Sent_Ticket_Ext       : Boolean := False;
+      --  True iff ClientHello actually sent non-empty TLS12_Resume_Ticket bytes
+      --  (i.e. TLS12_Ticket_Resumable passed). Prevents a server from forcing
+      --  resumption of an expired or policy-disallowed stored ticket.
+      Offered_Resume_Ticket : Boolean := False;
       Server_Will_Issue     : Boolean := False;
       --  RFC 6066 8: server echoed status_request in the TLS 1.2
       --  ServerHello, so a CertificateStatus message may follow
@@ -3093,6 +3112,12 @@ is
    --      the connection is dropped.
    Max_Key_Updates : constant := 32;
 
+   --  RFC 8446 4.6.1 does not bound how many post-handshake NewSessionTicket
+   --  messages a server may send, and each one costs an HKDF derivation.
+   --  Cap inbound NSTs per connection so a hostile server cannot flood the
+   --  client with unbounded post-handshake KDF work.
+   Max_New_Session_Tickets : constant := 64;
+
    --  Records that must have been read under the previous key for an
    --  inbound KeyUpdate to be considered legitimate work rather than
    --  flooding. Far below our own rotation threshold so a peer rekeying on
@@ -3214,6 +3239,8 @@ is
 
    function State (S : Session) return Connection_State;
 
+   function Current_Encryption_Level (S : Session) return Encryption_Level;
+
    --  True when this session's WRITE direction has reached the RFC 8446 s5.5
    --  AEAD usage limit and no more records may be encrypted under the current
    --  key.
@@ -3307,18 +3334,12 @@ is
    is (K.Key = Bytes_32'(others => 0)
        and K.IV = Bytes_12'(others => 0)
        and K.Counter = 0
-       and K.Suite = Suite_None)
-   with Ghost;
-   function Session_Secrets_Zeroed (S : Session) return Boolean
-   with Ghost;
-   function Tickets_Zeroed (S : Session) return Boolean
-   with Ghost;
-   function Handshake_Context_Secrets_Zeroed (HC : Handshake_Context) return Boolean
-   with Ghost;
-   function Session_HC_Secrets_Zeroed (S : Session) return Boolean
-   with Ghost;
-   function Error_State_Scrubbed (S : Session) return Boolean
-   with Ghost;
+       and K.Suite = Suite_None);
+   function Session_Secrets_Zeroed (S : Session) return Boolean;
+   function Tickets_Zeroed (S : Session) return Boolean;
+   function Handshake_Context_Secrets_Zeroed (HC : Handshake_Context) return Boolean;
+   function Session_HC_Secrets_Zeroed (S : Session) return Boolean;
+   function Error_State_Scrubbed (S : Session) return Boolean;
    procedure Lemma_Error_State_Scrubbed (S : Session)
    with
      Ghost,
@@ -3427,7 +3448,8 @@ is
        and Same_Auth_State (S, S'Old)
        and Auth_Invariant (S) = Auth_Invariant (S)'Old
        and Policy_Invariant (S) = Policy_Invariant (S)'Old
-       and Key_Invariant (S) = Key_Invariant (S)'Old;
+       and Key_Invariant (S) = Key_Invariant (S)'Old
+       and Current_Encryption_Level (S) = Current_Encryption_Level (S)'Old;
 
    --  Flight protocol. A handshake flight is built record by record straight
    --  into S.Output. Begin_Flight marks Write_Pos; if the flight fails,
@@ -3455,7 +3477,9 @@ is
      and Auth_Invariant (S) = Auth_Invariant (S)'Old
      and Policy_Invariant (S) = Policy_Invariant (S)'Old
      and Key_Invariant (S) = Key_Invariant (S)'Old
-     and Has_Plaintext (S) = Has_Plaintext (S)'Old;
+     and Has_Plaintext (S) = Has_Plaintext (S)'Old
+     and Error_State_Scrubbed (S) = Error_State_Scrubbed (S)'Old
+     and Current_Encryption_Level (S) = Current_Encryption_Level (S)'Old;
    procedure Abort_Flight (S : in out Session)
    with Post => State (S) = State (S)'Old and Role (S) = Role (S)'Old and Last_Error (S) = Last_Error (S)'Old
      --  Frame: Abort_Flight only truncates Output.Write_Pos (drops a partial
@@ -3476,7 +3500,10 @@ is
      and Auth_Invariant (S) = Auth_Invariant (S)'Old
      and Policy_Invariant (S) = Policy_Invariant (S)'Old
      and Key_Invariant (S) = Key_Invariant (S)'Old
-     and Has_Plaintext (S) = Has_Plaintext (S)'Old;
+     and Has_Plaintext (S) = Has_Plaintext (S)'Old
+     and Error_State_Scrubbed (S) = Error_State_Scrubbed (S)'Old
+     and Current_Encryption_Level (S) = Current_Encryption_Level (S)'Old
+     and Get_Version (S) = Get_Version (S)'Old;
    procedure End_Flight (S : in out Session; Failed : Boolean)
    with
      Post =>
@@ -3487,14 +3514,16 @@ is
        and Auth_Invariant (S) = Auth_Invariant (S)'Old
        and Policy_Invariant (S) = Policy_Invariant (S)'Old
        and Key_Invariant (S) = Key_Invariant (S)'Old
-       and Has_Plaintext (S) = Has_Plaintext (S)'Old;
+       and Has_Plaintext (S) = Has_Plaintext (S)'Old
+       and Error_State_Scrubbed (S) = Error_State_Scrubbed (S)'Old
+       and Current_Encryption_Level (S) = Current_Encryption_Level (S)'Old;
 
    --  Push received ciphertext bytes into the session's input buffer.
    --  RFC 8446 5.1: the record layer accepts bytes from the transport.
    --  State is not modified by feeding data.
    procedure Feed_Ciphertext (S : in out Session; Data : in Byte_Seq; Bytes_Fed : out N32)
    with
-     Pre  => Data'First = 0 and Data'Last < N32'Last,
+     Pre  => Data'Length = 0 or else Data'Last < N32'Last,
      Post =>
        Bytes_Fed <= N32 (Data'Length)
        and State (S) = State (S)'Old         --  feeding doesn't change state
@@ -3735,6 +3764,8 @@ private
       Client_Cert_Presented   : Boolean          := False;
       Client_Cert_Chain_Valid : Boolean          := False;
       Client_Cert_Verify_OK   : Boolean          := False;
+      Revocation_Checked      : Boolean          := False;
+      Verify_Peer_OK          : Boolean          := False;
       Client_Sig_Scheme       : Maybe_Sig_Scheme := Scheme_None;
    end record;
 
@@ -3754,6 +3785,7 @@ private
    type Session (Role : TLS_Role) is record
       --  State
       State      : Connection_State := Idle;
+      Enc_Level  : Encryption_Level := Level_Initial;
       Last_Error : Error_Code := No_Error;
 
       --  I/O buffers
@@ -3870,6 +3902,9 @@ private
       --  so a peer cannot use KeyUpdate as a cheap asymmetric DoS, in the
       --  same shape as the warning-alert and empty-record flood caps.
       Key_Updates_Recvd : Natural range 0 .. Max_Key_Updates := 0;
+
+      --  Post-handshake NewSessionTicket flood cap (client-side, TLS 1.3).
+      NSTs_Recvd : Natural range 0 .. Max_New_Session_Tickets := 0;
 
       --  RFC 8446 4.6.3: a peer's request_update obliges us to send a
       --  KeyUpdate "prior to sending its next Application Data record" --
@@ -4006,12 +4041,16 @@ private
    --  Copies session-level negotiated parameters before HC scrub, fails closed
    --  to Error_State if any authentication or policy invariant is unsatisfied,
    --  and transitions to Connected only when both invariants hold.
-   procedure Commit_Connected_State (S : in out Session; OK : out Boolean)
+   procedure Commit_Connected_State
+     (S          : in out Session;
+      OK         :    out Boolean;
+      Reasm_Used : in     N32 := 0)
    with
      Post =>
        (if OK
         then
           S.State = Connected
+          and S.Enc_Level = Level_Application
           and Auth_Invariant (S)
           and Policy_Invariant (S)
           and Key_Invariant (S)
@@ -4030,6 +4069,8 @@ private
        S.State = Error_State
        and S.Last_Error = Err
        and Error_State_Scrubbed (S)
+       and not S.Ticket.Valid
+       and Post_HS_Reasm.Used (S.Post_HS) = 0
        and not Has_Plaintext (S)
        and S.Input.Read_Pos = S.Input.Read_Pos'Old
        and S.Input.Write_Pos = S.Input.Write_Pos'Old
@@ -4043,6 +4084,9 @@ private
 
    function State (S : Session) return Connection_State
    is (S.State);
+
+   function Current_Encryption_Level (S : Session) return Encryption_Level
+   is (S.Enc_Level);
 
    --  On the CHANNEL counter since the sealed-channel carve: the TLS 1.3
    --  arithmetic backstop, plus the TLS 1.2 crypto cap. The cap disjunct
@@ -4121,16 +4165,25 @@ private
             (if Role = Role_Client then
                Auth.PSK_Resumed
                or else (Auth.Cert_Verify_Valid
-                        and then (Auth.Cert_Chain_Verified or else Skip_Verify))
+                        and then (Skip_Verify
+                                  or else (Auth.Cert_Chain_Verified
+                                           and then Auth.Revocation_Checked
+                                           and then Auth.Verify_Peer_OK)))
              else
                (if Req_Client then
                   (Auth.PSK_Resumed and then Auth.Resumed_Client_Auth)
                   or else (Auth.Client_Cert_Verify_OK
-                           and then (Auth.Client_Cert_Chain_Valid or else Skip_Verify)))
+                           and then (Skip_Verify
+                                     or else (Auth.Client_Cert_Chain_Valid
+                                              and then Auth.Revocation_Checked
+                                              and then Auth.Verify_Peer_OK))))
                and then
                  (if Auth.Client_Cert_Presented then
                     Auth.Client_Cert_Verify_OK
-                    and then (Auth.Client_Cert_Chain_Valid or else Skip_Verify))));
+                    and then (Skip_Verify
+                              or else (Auth.Client_Cert_Chain_Valid
+                                       and then Auth.Revocation_Checked
+                                       and then Auth.Verify_Peer_OK)))));
 
    function Auth_Invariant (S : Session) return Boolean
    is (Auth_Invariant_Held
@@ -4311,10 +4364,60 @@ private
           S.Write_Key_Epoch,
           S.Write_GCM_Epoch));
 
+   --  Field-scoped secret scrubbing predicate: omits IO buffers, Slot, State,
+   --  and Last_Error so mutations to S.Input / S.Output / S.Slot leave
+   --  Error_State_Scrubbed syntactically preserved across child units.
+   function Error_Secrets_Scrubbed_Held
+     (Client_App             : Traffic_Keys;
+      Server_App             : Traffic_Keys;
+      Write_GCM              : SPARKTLSCrypto.AES_GCM.Prepared_Key;
+      Client_App_Secret      : Bytes_48;
+      Server_App_Secret      : Bytes_48;
+      App_Secret_Len         : N32;
+      Res_Master             : Bytes_48;
+      Res_Master_Len         : N32;
+      Exporter_Secret        : Bytes_48;
+      Exporter_Secret_Len    : N32;
+      Exporter_Client_Random : Bytes_32;
+      Exporter_Server_Random : Bytes_32;
+      Client_IV_12           : Bytes_12;
+      Server_IV_12           : Bytes_12;
+      App_Data               : Byte_Seq;
+      App_Data_Len           : N32;
+      Post_HS                : Post_HS_Reasm.Buffer;
+      Ticket                 : Session_Ticket;
+      TLS12_New_Ticket       : Session_Ticket_12;
+      HC                     : Handshake_Context) return Boolean
+   with Pre => App_Data'First = 0 and App_Data'Last = Max_Record_Plaintext - 1;
+
+   function Error_State_Scrubbed (S : Session) return Boolean
+   is (Error_Secrets_Scrubbed_Held
+         (S.Client_App, S.Server_App, S.Write_GCM,
+          S.Client_App_Secret, S.Server_App_Secret, S.App_Secret_Len,
+          S.Res_Master, S.Res_Master_Len,
+          S.Exporter_Secret, S.Exporter_Secret_Len,
+          S.Exporter_Client_Random, S.Exporter_Server_Random,
+          S.Client_IV_12, S.Server_IV_12,
+          S.App_Data, S.App_Data_Len, S.Post_HS,
+          S.Ticket, S.TLS12_New_Ticket, S.HC));
+
+   procedure Lemma_Error_State_Scrubbed_Fields (S : Session)
+   with
+     Ghost,
+     Pre  => Error_State_Scrubbed (S),
+     Post =>
+       Post_HS_Reasm.Used (S.Post_HS) = 0
+       and then not S.Ticket.Valid;
+
    function Session_Security_Invariant (S : Session) return Boolean
    is ((if S.State in Connected | Closing
-        then Auth_Invariant (S) and then Policy_Invariant (S) and then Key_Invariant (S))
-       and then (if S.State = Error_State then not Has_Plaintext (S)));
+        then Auth_Invariant (S)
+             and then Policy_Invariant (S)
+             and then Key_Invariant (S)
+             and then S.Enc_Level = Level_Application)
+       and then (if S.State = Error_State
+                 then not Has_Plaintext (S)
+                      and then Error_State_Scrubbed (S)));
 
    function App_Data_Len (S : Session) return N32
    is (S.App_Data_Len);

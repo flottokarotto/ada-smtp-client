@@ -47,40 +47,6 @@ is
    subtype PKE_Encryption_Key is MLKEM_Encapsulation_Key;
 
    --=======================================
-   --  Sanitisation of vectors
-   --=======================================
-
-   procedure Sanitize (R : out Poly_Zq_Vector)
-     with No_Inline, Global => null
-   is
-   begin
-      R := (others => (others => 0));
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      pragma Inspection_Point (R);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
-   end Sanitize;
-
-   procedure Sanitize (R : out NTT_Poly_Zq_Vector)
-     with No_Inline, Global => null
-   is
-   begin
-      R := (others => (others => 0));
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      pragma Inspection_Point (R);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
-   end Sanitize;
-
-   --=======================================
    --  Vector and matrix operators
    --=======================================
 
@@ -217,14 +183,6 @@ is
          end loop;
       end loop;
       --  The partial products may involve a secret operand
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (T);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Matrix_Vector_Mul;
 
    --  Dot product of K-length vectors of NTT_Poly_Zq.
@@ -241,14 +199,6 @@ is
          MultiplyNTTs (Left (J), Right (J), T);
          Add_To (R, T);
       end loop;
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (T);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Dot;
 
    -------------------------------------
@@ -317,14 +267,6 @@ is
          CBD_1.SamplePolyCBD (Buf, V (I));
          N := N + 1;
       end loop;
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Buf);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Generate_Poly_Zq_Vector_With_Eta_1;
 
    --  Generating a Poly_Zq_Vector with Eta_2 is common to K_PKE_KeyGen and
@@ -342,14 +284,6 @@ is
          CBD_2.SamplePolyCBD (Buf, V (I));
          N := N + 1;
       end loop;
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Buf);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Generate_Poly_Zq_Vector_With_Eta_2;
 
    --  Algorithm 13, FIPS 203 5.1
@@ -357,7 +291,16 @@ is
    procedure K_PKE_KeyGen (Random_D : in     Bytes_32;
                            EK       :    out PKE_Encryption_Key;
                            DK       :    out PKE_Decryption_Key)
-     with No_Inline, Global => null
+     with No_Inline, Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (K_PKE_KeyGen, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+
+   procedure K_PKE_KeyGen (Random_D : in     Bytes_32;
+                           EK       :    out PKE_Encryption_Key;
+                           DK       :    out PKE_Decryption_Key)
    is
       D_Hash  : Bytes_64;
       Rho     : Bytes_32;
@@ -390,20 +333,6 @@ is
 
       --  Secrets: the seed hash (sigma), the noise vectors and their
       --  NTT images, and the product A*s.
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (D_Hash);
-      Sanitize (Sigma);
-      Sanitize (S);
-      Sanitize (E);
-      Sanitize (S_Hat);
-      Sanitize (E_Hat);
-      Sanitize (AS_Hat);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end K_PKE_KeyGen;
 
    --  Algorithm 14, FIPS 203 5.2
@@ -411,7 +340,17 @@ is
                             M        : in     Bytes_32;
                             Random_R : in     Bytes_32;
                             C        :    out Ciphertext)
-     with No_Inline, Global => null
+     with No_Inline, Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (K_PKE_Encrypt, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+
+   procedure K_PKE_Encrypt (EK_PKE   : in     PKE_Encryption_Key;
+                            M        : in     Bytes_32;
+                            Random_R : in     Bytes_32;
+                            C        :    out Ciphertext)
    is
       A_Hat  : NTT_Poly_Matrix;
       A_T    : NTT_Poly_Matrix;
@@ -462,37 +401,27 @@ is
       ByteEncodeDU (U_C, C1);
       Comp_V.Compress (V, V_C);
       Comp_V.ByteEncode (V_C, C2);
-      C := C1 & C2; --  public: calls _memcpy()
+      --  Assemble by slices (no "&" temporary holding c' on stack).
+      C (0 .. 32 * DU * K - 1) := C1;
+      C (32 * DU * K .. 32 * (DU * K + DV) - 1) := C2;
 
       --  Secrets: everything derived from r and m before compression.
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Buf2);
-      Sanitize (Y);
-      Sanitize (E1);
-      Sanitize (E2);
-      Sanitize (Y_Hat);
-      Sanitize (AY_Hat);
-      Sanitize (AY);
-      Sanitize (U);
-      Sanitize (M_Bits);
-      Sanitize (Mu);
-      Sanitize (TY_Hat);
-      Sanitize (TY);
-      Sanitize (V0);
-      Sanitize (V);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end K_PKE_Encrypt;
 
    --  Algorithm 15, FIPS 203 5.3
    procedure K_PKE_Decrypt (DK_PKE : in     PKE_Decryption_Key;
                             C      : in     Ciphertext;
                             M      :    out Bytes_32)
-     with No_Inline, Global => null
+     with No_Inline, Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (K_PKE_Decrypt, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+
+   procedure K_PKE_Decrypt (DK_PKE : in     PKE_Decryption_Key;
+                            C      : in     Ciphertext;
+                            M      :    out Bytes_32)
    is
       U_C    : Poly_UDU_Vector;
       V_C    : Comp_V.Poly_UD;
@@ -520,18 +449,6 @@ is
       Compress1 (W, W_Bits);
       ByteEncode1 (W_Bits, M);
 
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (S_Hat);
-      Sanitize (SU_Hat);
-      Sanitize (SU);
-      Sanitize (W);
-      Sanitize (W_Bits);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end K_PKE_Decrypt;
 
    --=======================================
@@ -587,14 +504,6 @@ is
       MLKEM_KeyGen (Random_D, Random_Z, Regenerated_Key);
       Same := Byte_Seq_Equal (Key_Pair.EK, Regenerated_Key.EK) and
               Byte_Seq_Equal (Key_Pair.DK, Regenerated_Key.DK);
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Regenerated_Key.DK);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
       return Same;
    end Key_Pair_Is_Consistent_With_Seed;
 
@@ -616,15 +525,6 @@ is
          MLKEM_Encaps (Key_Pair.EK, Random_M, Key, C);
          MLKEM_Decaps (C, Key_Pair.DK, Key_Tick);
          Same := Byte_Seq_Equal (Key, Key_Tick);
-         --  Scrub: to flow analysis these are dead stores, which is the point.
-         pragma Warnings (GNATprove, Off, "statement has no effect");
-         pragma Warnings (GNATprove, Off, "unused assignment");
-         pragma Warnings (GNATprove, Off, "*not used after the call");
-         Sanitize (Key);
-         Sanitize (Key_Tick);
-         pragma Warnings (GNATprove, On, "*not used after the call");
-         pragma Warnings (GNATprove, On, "unused assignment");
-         pragma Warnings (GNATprove, On, "statement has no effect");
          return Same;
       else
          return False;
@@ -662,15 +562,6 @@ is
       DK (768 * K + 32 .. 768 * K + 63)     := HEK;
       DK (768 * K + 64 .. 768 * K + 95)     := Random_Z;
       Key := MLKEM_Key'(EK => EK_PKE, DK => DK);
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (DK_PKE);
-      Sanitize (DK);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end MLKEM_KeyGen;
 
    -- This is also ML-KEM.Encaps_internal from FIPS 203 Algorithm 17
@@ -688,15 +579,6 @@ is
       Key := KR (0 .. 31);
       R   := KR (32 .. 63);
       K_PKE_Encrypt (EK, Random_M, R, C);
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (KR);
-      Sanitize (R);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end MLKEM_Encaps;
 
    -- This is also ML-KEM.Decaps_internal from FIPS 203 Algorithm 18
@@ -772,20 +654,6 @@ is
       --  Secrets: the private key parts, the recovered message, both
       --  candidate keys and the re-encryption randomness; the
       --  re-encrypted ciphertext is a function of the recovered message.
-      --  Scrub: to flow analysis these are dead stores, which is the point.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (DK_PKE);
-      Sanitize (Z);
-      Sanitize (M_Tick);
-      Sanitize (KR);
-      Sanitize (R_Tick);
-      Sanitize (K_Bar);
-      Sanitize (C_Tick);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end MLKEM_Decaps;
 
 end MLKEM.Generic_KEM;

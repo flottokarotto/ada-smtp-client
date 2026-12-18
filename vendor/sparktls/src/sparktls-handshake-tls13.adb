@@ -2278,40 +2278,16 @@ is
 
                                     if Cert_Idx = 0 then
                                        --  Leaf cert
-                                       Copy_Cert_To_Peer_DER (Cert_RFLX, D, C_Len);
-                                       declare
-                                          P_OK : Boolean;
-                                       begin
-                                          Parse_X509_From_RFLX
-                                            (Cert_RFLX, C_Len, D.Peer_Leaf.Cert, P_OK);
-                                          pragma Assert (D.Peer_Leaf.DER_Len = X509.N32 (C_Len));
-                                          pragma Assert (D.Peer_Leaf.DER_Len > 0);
-                                          pragma
-                                            Assert
-                                              (if P_OK
-                                                 then
-                                                   X509.Spans_Valid
-                                                     (D.Peer_Leaf.Cert, X509.N32 (C_Len) - 1));
-                                          pragma
-                                            Assert
-                                              (if P_OK
-                                                 then
-                                                   X509.Spans_Valid
-                                                     (D.Peer_Leaf.Cert, D.Peer_Leaf.DER_Len - 1));
-                                          D.Peer_Leaf.Present :=
-                                            P_OK and then X509.Is_Valid (D.Peer_Leaf.Cert);
-                                       end;
+                                       Parse_And_Store_Peer_Leaf (Cert_RFLX, D, C_Len);
                                     elsif D.Peer_Int_Count < Max_Pool_Size then
                                        --  Intermediate cert
                                        declare
                                           Idx  : constant Natural := D.Peer_Int_Count;
-                                          C    : X509.Certificate;
                                           P_OK : Boolean;
                                        begin
-                                          Parse_X509_From_RFLX (Cert_RFLX, C_Len, C, P_OK);
-                                          if P_OK and then X509.Is_Valid (C) then
-                                             Store_Intermediate
-                                               (Cert_RFLX, C, C_Len, D.Peer_Ints (Idx));
+                                          Parse_And_Store_Intermediate
+                                            (Cert_RFLX, C_Len, D.Peer_Ints (Idx), P_OK);
+                                          if P_OK then
                                              D.Peer_Int_Count := D.Peer_Int_Count + 1;
                                           end if;
                                        end;

@@ -1,3 +1,4 @@
+pragma SPARK_Mode (On);
 with MLKEM.Generic_KEM;
 --  Copyright (c) 2026 Jon Andrew (SPARKTLS project).
 --  SPDX-License-Identifier: Apache-2.0

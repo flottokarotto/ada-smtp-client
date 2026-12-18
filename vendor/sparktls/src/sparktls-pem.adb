@@ -207,11 +207,6 @@ is
                     or else (Expected_Label /= Label_Unknown
                              and then Result.Label /= Expected_Label)
                   then
-                     pragma Warnings (GNATprove, Off, "statement has no effect");
-                     pragma Warnings (GNATprove, Off, "*is set by*");
-                     Scrub_B64 (B64_Buf);
-                     pragma Warnings (GNATprove, On, "*is set by*");
-                     pragma Warnings (GNATprove, On, "statement has no effect");
                      return;
                   end if;
 
@@ -238,11 +233,6 @@ is
                               for I in 0 .. Got - 1 loop
                                  Result.DER (X509.N32 (I)) := X509.Byte (DER (N32 (I)));
                               end loop;
-                              pragma Warnings (GNATprove, Off, "statement has no effect");
-                              pragma Warnings (GNATprove, Off, "*is set by*");
-                              Sanitize (DER);
-                              pragma Warnings (GNATprove, On, "*is set by*");
-                              pragma Warnings (GNATprove, On, "statement has no effect");
                               Result.DER_Len := X509.N32 (Got);
                               Result.OK      := True;
                            end;
@@ -250,11 +240,6 @@ is
                      end;
                   end if;
 
-                  pragma Warnings (GNATprove, Off, "statement has no effect");
-                  pragma Warnings (GNATprove, Off, "*is set by*");
-                  Scrub_B64 (B64_Buf);
-                  pragma Warnings (GNATprove, On, "*is set by*");
-                  pragma Warnings (GNATprove, On, "statement has no effect");
                   return;
                end if;
 

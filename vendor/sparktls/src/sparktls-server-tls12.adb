@@ -19,10 +19,12 @@ with SPARKTLS.Handshake.Server_Msgs;
 with SPARKTLS.Handshake.TLS12;
 with SPARKTLS.Key_Schedule_12;
 with SPARKTLS.Tickets;
+with SPARKTLS.State_Machine;
 with SPARKTLS.RFLX_Bridge;
 with RFLX.RFLX_Builtin_Types;
 with RFLX.TLS_Handshake.TLS_1_2_Certificate_Request;
 with SPARKTLS.Cert_Verify;          use SPARKTLS.Cert_Verify;
+with SPARKTLS.Revocation;
 with SPARKTLSCrypto.P256.Point;
 with SPARKTLSCrypto.P384.Point;
 use SPARKTLSCrypto;
@@ -43,7 +45,7 @@ is
      Pre  => Alert_Desc (Err) /= 0 and Alert_Desc (Err) /= 90,
      Post =>
        S.State = Error_State
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result in Has_Output | Error_Alert
        and then S.Role = S.Role'Old
        and then S.Negotiated_Suite = S.Negotiated_Suite'Old
@@ -84,6 +86,7 @@ is
        and S.Role = S.Role'Old
        and S.Last_Error = Err
        and not Has_Plaintext (S)
+       and Error_State_Scrubbed (S)
        and Result in Has_Output | Error_Alert;
    --  Error_Has_Alert is NOT in this Post  see
    --  matching note on Send_Encrypted_Alert in
@@ -107,6 +110,29 @@ is
       Result := (if Output_Pending (S) > 0 then Has_Output else Error_Alert);
    end Send_Encrypted_Alert_12;
 
+   --  TLS-M4: Emit a server TLS 1.2 handshake alert under the active write
+   --  epoch: encrypted after server CCS (abbreviated resume, Resuming = True),
+   --  plaintext before server CCS (full handshake, Resuming = False).
+   procedure Send_Epoch_Alert_12 (S : in out Session; Err : Error_Code; Result : out Action)
+   with
+     Pre  => Alert_Desc (Err) /= 0 and then Alert_Desc (Err) /= 90,
+     Post =>
+       S.State = Error_State
+       and S.Role = S.Role'Old
+       and (if Output_Pending (S) > 0 then S.Last_Error = Err)
+       and not Has_Plaintext (S)
+       and Error_State_Scrubbed (S)
+       and Result in Has_Output | Error_Alert;
+
+   procedure Send_Epoch_Alert_12 (S : in out Session; Err : Error_Code; Result : out Action) is
+   begin
+      if S.HC.T12.Resuming then
+         Send_Encrypted_Alert_12 (S, Err, Result);
+      else
+         Send_Alert_And_Error (S, Err, Result);
+      end if;
+   end Send_Epoch_Alert_12;
+
    --  Post-handshake encrypted fatal alert. Mirrors
    --  Send_Encrypted_Alert_12 but reads IV/seq from S-level state
    --  (HC has been freed once we entered Connected). For use in
@@ -121,7 +147,7 @@ is
      Post =>
        S.State = Error_State
        and then S.Last_Error = Err
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result in Has_Output | Error_Alert
    is
       Dummy : N32;
@@ -169,7 +195,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
    --  No Role conjunct: S is Server_Session, so
    --  S.Role = Role_Server is the discriminant -- stating it
    --  would be a tautology carried in every VC of this body.
@@ -205,7 +231,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
 
    procedure Build_Server_Flight_12
      (S : in out Server_Session; Cfg : in Ready_Config; Result : out Action) is
@@ -279,9 +305,6 @@ is
             end if;
             --  The ticket key has done its work; the ring keeps the
             --  live copy.
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (TEK);
-            pragma Warnings (GNATProve, On, "statement has no effect");
             if OK
               and then
                 S.Negotiated_Suite
@@ -298,9 +321,6 @@ is
                --  offer it. The client has dropped EMS between sessions;
                --  the server MUST abort rather than resume or downgrade.
                if Plain.EMS and then not S.HC.Use_EMS then
-                  pragma Warnings (GNATProve, Off, "statement has no effect");
-                  Sanitize (Plain.Secret);
-                  pragma Warnings (GNATProve, On, "statement has no effect");
                   Send_Alert_And_Error (S, Handshake_Failure, Result);
                   return;
                end if;
@@ -325,28 +345,33 @@ is
                if Plain.EMS = S.HC.Use_EMS
                  and then Cur_SNI = Plain.SNI_Hash
                  and then (not S.HC.Cfg.Require_Client_Cert or else Plain.Client_Auth)
+                 and then not ((S.HC.Cfg.Require_Client_Cert or else Plain.Client_Auth)
+                               and then (S.HC.Cfg.Verify_Peer /= null
+                                         or else S.HC.Cfg.CRLs /= null))
+                 and then (not ((S.HC.Cfg.Require_Client_Cert or else Plain.Client_Auth)
+                                and then S.HC.Cfg.Verify_Sig_Algo_Count > 0)
+                           or else (Plain.Client_Sig_Scheme /= Scheme_None
+                                    and then Sig_Scheme_In_List
+                                               (Plain.Client_Sig_Scheme,
+                                                S.HC.Cfg.Verify_Sig_Algos,
+                                                S.HC.Cfg.Verify_Sig_Algo_Count)))
                then
                   --  Resume: install ticket's master_secret + force suite,
                   --  and carry the authenticated status into the ticket we
                   --  re-issue on this flight.
                   S.HC.Master_Secret_12 := Plain.Secret;
-                  pragma Warnings (GNATProve, Off, "statement has no effect");
-                  Sanitize (Plain.Secret);
-                  pragma Warnings (GNATProve, On, "statement has no effect");
                   S.Negotiated_Suite := To_Suite (Plain.Suite);
                   S.HC.T12.Resuming := True;
                   S.HC.T12.Client_Authed := Plain.Client_Auth;
                   S.Auth.PSK_Resumed := True;
                   S.Auth.Resumed_Client_Auth := Plain.Client_Auth;
+                  S.Auth.Client_Sig_Scheme := Plain.Client_Sig_Scheme;
                   Build_Abbreviated_Server_Flight_12 (S, Cfg, Result);
                   return;
                end if;
                end;
             end if;
             --  Declined: the stack copy of the sealed secret goes.
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Plain.Secret);
-            pragma Warnings (GNATProve, On, "statement has no effect");
          end;
       end if;
 
@@ -640,7 +665,7 @@ is
         Post =>
           S.State not in Connected | Closing
           and then (if S.State = Error_State
-                    then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                    then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
       is
          Rand_OK    : Boolean;
          Rec_Out    : N32;
@@ -741,6 +766,9 @@ is
            and then Cfg.Get_Active_TEK /= null
            and then Cfg.Get_Time /= null
            and then Cfg.TLS12_Ticket_Lifetime > 0
+           and then not (Cfg.Request_Client_Cert
+                         and then (Cfg.Verify_Peer /= null
+                                   or else Cfg.CRLs /= null))
          then
             declare
                Probe_ID  : Byte_Seq (0 .. 3) := (others => 0);
@@ -748,9 +776,6 @@ is
                Have_TEK  : Boolean := False;
             begin
                Cfg.Get_Active_TEK.all (Probe_ID, Probe_TEK, Have_TEK);
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (Probe_TEK);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                S.HC.T12.Ticket_Will_Issue := Have_TEK;
             end;
          end if;
@@ -877,6 +902,28 @@ is
          --  in one shot; otherwise abort without touching S.Output.
 
          pragma Assert (S.Role = Role_Server);
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role        => Role_Server,
+               Version     => TLS_1_2,
+               PSK_Resumed => False,
+               others      => <>);
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Client_Hello,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => 0,
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Server_Hello_Sent then
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+         end;
          S.State := Server_Hello_Sent;
          Result := (if Output_Pending (S) > 0 then Has_Output else Need_Input);
       end Flight;
@@ -1063,6 +1110,8 @@ is
       --  (the gate only resumes when EMS matches the new ClientHello).
       Plain.EMS := S.HC.Use_EMS;
       Plain.Client_Auth := S.HC.T12.Client_Authed;
+      Plain.Client_Sig_Scheme :=
+        (if S.HC.T12.Client_Authed then S.Auth.Client_Sig_Scheme else Scheme_None);
       --  Bind the SNI (RFC 6066 3). TLS 1.2 never resumes across
       --  names, so Across_Names stays False; Age_Add is a 1.3 concept.
       SPARKTLS.Tickets.Hash_Server_Name (S.HC.Peer_SNI, Plain.SNI_Hash);
@@ -1083,9 +1132,6 @@ is
          Ticket     => Ticket_Buf,
          Ticket_Len => Ticket_Len);
       --  Sealed; the plaintext copy of the master secret goes.
-      pragma Warnings (GNATProve, Off, "statement has no effect");
-      Sanitize (Plain.Secret);
-      pragma Warnings (GNATProve, On, "statement has no effect");
 
       SPARKTLS.Handshake.TLS12.Build_New_Session_Ticket_12
         (Lifetime_Hint => Cfg.TLS12_Ticket_Lifetime,
@@ -1130,7 +1176,7 @@ is
         Post =>
           S.State not in Connected | Closing
           and then (if S.State = Error_State
-                    then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                    then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
       is
          use Key_Schedule_12;
          use type SPARKTLS.Tickets.Bytes_4;
@@ -1154,6 +1200,9 @@ is
          if Cfg.Get_Active_TEK /= null
            and then Cfg.Get_Time /= null
            and then Cfg.TLS12_Ticket_Lifetime > 0
+           and then not ((Cfg.Request_Client_Cert or else S.HC.T12.Client_Authed)
+                         and then (Cfg.Verify_Peer /= null
+                                   or else Cfg.CRLs /= null))
          then
             Cfg.Get_Active_TEK.all (Active_Key_ID, Active_TEK, Have_TEK);
             S.HC.T12.Ticket_Will_Issue := Have_TEK;
@@ -1172,9 +1221,6 @@ is
          begin
             Draw (Byte_Seq (Server_Random), Rand_OK);
             if not Rand_OK then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (Active_TEK);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                Send_Alert_And_Error (S, Entropy_Failure, Result);
                return;
             end if;
@@ -1182,9 +1228,6 @@ is
          end;
 
          if Cfg.Require_ALPN and then not SPARKTLS.Handshake.Server_Msgs.Has_ALPN_Match (S.HC) then
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Active_TEK);
-            pragma Warnings (GNATProve, On, "statement has no effect");
             Send_Alert_And_Error (S, No_Application_Protocol, Result);
             return;
          end if;
@@ -1195,18 +1238,12 @@ is
             Hello_Len : N32;
          begin
             if S.HC.Cfg not in Ready_Config then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (Active_TEK);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                Enter_Error_State (S, Internal_Error);
                Result := Error_Alert;
                return;
             end if;
             Build_Server_Hello_12 (S.Negotiated_Suite, S.Negotiated_ALPN, S.HC, Hello_Buf, Hello_Len);
             if Hello_Len = 0 then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (Active_TEK);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                Send_Alert_And_Error
                  (S, (if S.HC.Ext_Parse_Err = Entropy_Failure then Entropy_Failure else Internal_Error), Result);
                return;
@@ -1214,9 +1251,6 @@ is
             Append_Transcript (S.HC, Hello_Buf (0 .. Hello_Len - 1));
             Records.Build_Handshake_Record (Hello_Buf (0 .. Hello_Len - 1), S.Output, Rec_Out);
             if Rec_Out = 0 then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (Active_TEK);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                Send_Alert_And_Error (S, Insufficient_Buffer, Result);
                return;
             end if;
@@ -1237,18 +1271,11 @@ is
                SPARKTLS.Tickets.Bytes_32 (Active_TEK),
                NST_OK,
                NST_Err);
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Active_TEK);
-            pragma Warnings (GNATProve, On, "statement has no effect");
 
             if not NST_OK then
                Send_Alert_And_Error (S, NST_Err, Result);
                return;
             end if;
-         else
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (Active_TEK);
-            pragma Warnings (GNATProve, On, "statement has no effect");
          end if;
 
          --  4. ChangeCipherSpec (plaintext, content type 20).
@@ -1302,6 +1329,28 @@ is
          S.HC.CKE_Received_12 := True;
 
          --  Server flight is on the wire; await client CCS + Finished.
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role        => Role_Server,
+               Version     => TLS_1_2,
+               PSK_Resumed => True,
+               others      => <>);
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Client_Hello,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => 0,
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Finished then
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+         end;
          S.State := Wait_Client_Finished;
          Result := (if Output_Pending (S) > 0 then Has_Output else Need_Input);
       end Flight;
@@ -1502,7 +1551,7 @@ is
        and then S.Input.Read_Pos + Rec.Record_Len <= IO_Buffer_Capacity,
      Post =>
        S.State = Error_State
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result /= OK
        and then Result /= Plaintext_Ready
        and then S.Negotiated_Suite = S.Negotiated_Suite'Old
@@ -1590,7 +1639,7 @@ is
        and then S.Input.Read_Pos <= N32'Last - Rec.Record_Len,
      Post =>
        S.State = Error_State
-       and then not Has_Plaintext (S)
+       and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
        and then Result /= Plaintext_Ready
    is
    begin
@@ -1667,7 +1716,7 @@ is
         then Used (D.Reasm) = 0)
        and then (S.State = S.State'Old or else S.State = Error_State)
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
       CCS_Pos : constant N32 := S.Input.Read_Pos + Rec.Fragment_Pos;
       --  RFC 5246 7.3: the client's ChangeCipherSpec follows its
@@ -1687,6 +1736,29 @@ is
    begin
       S.Input.Read_Pos := S.Input.Read_Pos + Rec.Record_Len;
       if CCS_OK then
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role        => Role_Server,
+               Version     => TLS_1_2,
+               PSK_Resumed => S.HC.T12.Resuming,
+               others      => <>);
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Change_Cipher_Spec,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => Used (D.Reasm),
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Finished then
+               Reset (D.Reasm);
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+         end;
          S.HC.CCS_Received := True;
          Result := OK;
          --  RFC 5246 7.1 single-CCS invariant: future CCS records on
@@ -1712,7 +1784,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
       --  RFC 5246 7.2.1: close_notify can arrive at any time, including
       --  mid-handshake before keys are established; reply with a
@@ -1845,7 +1917,7 @@ is
        and then (if Result = OK
                  then S.State in Wait_Client_Cert_Verify | Wait_Client_Finished
                  else S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result /= Plaintext_Ready);
 
    procedure Handle_Client_CertVerify_Msg_12
@@ -1861,7 +1933,7 @@ is
        S.Negotiated_Suite = S.Negotiated_Suite'Old
        and then (if Result = OK then S.State = Wait_Client_Finished
                  else S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result /= Plaintext_Ready);
 
    --  RFC 5246 7.2.2 / RFC 8446 6.2: invalid peer share is
@@ -1907,7 +1979,7 @@ is
        S.Negotiated_Suite = S.Negotiated_Suite'Old
        and then (if Result = OK then S.State = S.State'Old and then S.HC.CKE_Received_12
                  else S.State = Error_State
-                   and then not Has_Plaintext (S)
+                   and then not Has_Plaintext (S) and then Error_State_Scrubbed (S)
                    and then Result /= Plaintext_Ready)
    is
       CKE_OK                 : Boolean;
@@ -2004,7 +2076,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
       Frag_Len : constant N32 := Rec.Fragment_Len;
       FS       : constant N32 := S.Input.Read_Pos + Rec.Fragment_Pos;
@@ -2128,7 +2200,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
       Rec : Records.Parse_Result;
    begin
@@ -2252,6 +2324,30 @@ is
          --  Bounds + Spans_Valid ride Pool_Entry's predicate.
          pragma Assert (D.Peer_Leaf.Present);
          S.Auth.Client_Cert_Presented := True;
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role                => Role_Server,
+               Version             => TLS_1_2,
+               PSK_Resumed         => False,
+               Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+               Client_Cert_Present => True,
+               others              => <>);
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Certificate,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => Used (D.Reasm),
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Cert_Verify then
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+         end;
          S.State := Wait_Client_Cert_Verify;
       elsif D.Peer_Leaf.DER_Len > 0 then
          Send_Alert_And_Error (S, Decode_Error, Result);
@@ -2260,6 +2356,30 @@ is
          Send_Alert_And_Error (S, Handshake_Failure, Result);
          return;
       else
+         declare
+            Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+              (Role                => Role_Server,
+               Version             => TLS_1_2,
+               PSK_Resumed         => False,
+               Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+               Client_Cert_Present => False,
+               others              => <>);
+            Next_St : Connection_State;
+            SM_OK   : Boolean;
+         begin
+            SPARKTLS.State_Machine.Guard_Transition
+              (From       => S.State,
+               Event      => SPARKTLS.State_Machine.Ev_Certificate,
+               Level      => S.Enc_Level,
+               Ctx        => Ctx,
+               Reasm_Used => Used (D.Reasm),
+               Next       => Next_St,
+               OK         => SM_OK);
+            if not SM_OK or else Next_St /= Wait_Client_Finished then
+               Send_Alert_And_Error (S, Unexpected_Message, Result);
+               return;
+            end if;
+         end;
          S.State := Wait_Client_Finished;
       end if;
       Result := OK;
@@ -2275,7 +2395,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready)
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready)
    is
       Rec : Records.Parse_Result;
    begin
@@ -2355,16 +2475,22 @@ is
    --  OK requires leaf policy AND (unless Skip_Verify) a full chain to a
    --  configured root; missing Trust/Get_Time callbacks fail closed.
    procedure Validate_Client_Cert_12
-     (Cfg    : in Config;
-      D      : in SPARKTLS.HS_Pool.HS_Data;
-      OK     : out Boolean;
-      Vetoed : out Boolean)
+     (Cfg      : in Config;
+      D        : in SPARKTLS.HS_Pool.HS_Data;
+      OK       : out Boolean;
+      Fail_Err : out Error_Code)
+   with
+     Post =>
+       (if OK
+          and then not Cfg.Skip_Verify
+          and then Cfg.Revocation = Hard_Fail
+        then Cfg.CRLs /= null)
    is
       VR      : Validation_Result;
       Verdict : Chain_Verdict;
    begin
       OK := False;
-      Vetoed := False;
+      Fail_Err := Bad_Certificate;
 
       --  Fail closed: no presented certificate, no valid client cert. The
       --  state machine should make this unreachable (CertVerify follows a
@@ -2426,6 +2552,50 @@ is
          if Verdict.Result /= Valid then
             return;
          end if;
+
+         --  TLS-H2: Enforce configured revocation policy and CRLs on the
+         --  validated client certificate chain (RFC 5280 5).
+         declare
+            Rev : SPARKTLS.Revocation.Decision;
+         begin
+            SPARKTLS.Revocation.Evaluate
+              (Policy              => Cfg.Revocation,
+               Staple_Asked        => False,
+               Allow_SHA1          => Cfg.Allow_SHA1_CertID,
+               Skew_Seconds        => Cfg.Revocation_Skew_Seconds,
+               CRLs                => Cfg.CRLs,
+               Now                 => Cfg.Get_Time.all,
+               Leaf_DER            => Cert_X,
+               Leaf                => D.Peer_Leaf.Cert,
+               Ints                => D.Peer_Ints,
+               Int_Count           => D.Peer_Int_Count,
+               Roots               => Cfg.Trust.Roots,
+               Root_Count          => Cfg.Trust.Root_Count,
+               Stapled             => D.Stapled_OCSP,
+               Stapled_Len         => 0,
+               Stapled_Too_Big     => False,
+               PQ_Policy           => Cfg.PQ_Policy,
+               Use_Validated_Chain => True,
+               Validated_Anchor    => Verdict.Anchor_Index,
+               Validated_Ints      => Verdict.Int_Path,
+               Validated_Int_Len   => Verdict.Int_Path_Len,
+               Min_RSA_Bits        => Cfg.Min_RSA_Bits,
+               Verdict             => Rev);
+            case Rev is
+               when SPARKTLS.Revocation.Proceed =>
+                  null;
+               when SPARKTLS.Revocation.Fail_Revoked =>
+                  Fail_Err := Certificate_Revoked;
+                  return;
+               when SPARKTLS.Revocation.Fail_Bad_Status =>
+                  Fail_Err := Bad_Certificate_Status_Response;
+                  return;
+               when SPARKTLS.Revocation.Fail_No_Evidence =>
+                  Fail_Err := Bad_Certificate;
+                  return;
+            end case;
+         end;
+
          if Cfg.Verify_Peer /= null
            and then not Cfg.Verify_Peer
                           (Cert_X,
@@ -2437,7 +2607,7 @@ is
                            "",
                            Purpose_Client)
          then
-            Vetoed := True;
+            Fail_Err := Certificate_Unknown;
             return;
          end if;
       end if;
@@ -2454,9 +2624,9 @@ is
    is
       Msg_Type    : Maybe_HS_Msg;
       Msg_Len     : N32;
-      Parse_OK    : Boolean;
-      Cert_OK     : Boolean;
-      Cert_Vetoed : Boolean;
+      Parse_OK : Boolean;
+      Cert_OK  : Boolean;
+      Cert_Err : Error_Code;
    begin
       Result := OK;
       Handshake.Parse_Handshake_Header (Msg, Msg_Type, Msg_Len, Parse_OK);
@@ -2532,10 +2702,9 @@ is
          S.Auth.Client_Sig_Scheme := Scheme;
       end;
 
-      Validate_Client_Cert_12 (S.HC.Cfg, D, Cert_OK, Cert_Vetoed);
+      Validate_Client_Cert_12 (S.HC.Cfg, D, Cert_OK, Cert_Err);
       if not Cert_OK then
-         Send_Alert_And_Error
-           (S, (if Cert_Vetoed then Certificate_Unknown else Bad_Certificate), Result);
+         Send_Alert_And_Error (S, Cert_Err, Result);
          return;
       end if;
 
@@ -2546,9 +2715,35 @@ is
       S.HC.T12.Client_Authed := True;
       if not S.HC.Cfg.Skip_Verify then
          S.Auth.Client_Cert_Chain_Valid := True;
+         S.Auth.Revocation_Checked      := True;
+         S.Auth.Verify_Peer_OK          := True;
       end if;
 
       Append_Transcript (S.HC, Msg);
+      declare
+         Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+           (Role                => Role_Server,
+            Version             => TLS_1_2,
+            PSK_Resumed         => False,
+            Cert_Requested      => S.HC.Cfg.Request_Client_Cert,
+            Client_Cert_Present => S.Auth.Client_Cert_Presented,
+            others              => <>);
+         Next_St : Connection_State;
+         SM_OK   : Boolean;
+      begin
+         SPARKTLS.State_Machine.Guard_Transition
+           (From       => S.State,
+            Event      => SPARKTLS.State_Machine.Ev_Certificate_Verify,
+            Level      => S.Enc_Level,
+            Ctx        => Ctx,
+            Reasm_Used => Used (D.Reasm),
+            Next       => Next_St,
+            OK         => SM_OK);
+         if not SM_OK or else Next_St /= Wait_Client_Finished then
+            Send_Alert_And_Error (S, Unexpected_Message, Result);
+            return;
+         end if;
+      end;
       S.State := Wait_Client_Finished;
       Result := OK;
    end Handle_Client_CertVerify_Msg_12;
@@ -2618,7 +2813,7 @@ is
      Post =>
        (if Verified
         then S.State = S.State'Old
-        else S.State = Error_State and then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+        else S.State = Error_State and then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
 
    procedure Verify_Client_Finished_12
      (S         : in out Session;
@@ -2716,7 +2911,7 @@ is
      Post =>
        (if OK
         then S.State = S.State'Old
-        else S.State = Error_State and then not Has_Plaintext (S))
+        else S.State = Error_State and then not Has_Plaintext (S) and then Error_State_Scrubbed (S))
    is
    begin
       OK := True;
@@ -2746,18 +2941,12 @@ is
          begin
             S.HC.Cfg.Get_Active_TEK.all (Key_ID_Buf, TEK_Buf, Have_TEK);
             if not Have_TEK then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (TEK_Buf);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                Enter_Error_State (S, Internal_Error);
                OK := False;
                return;
             end if;
             Draw (Nonce_Buf, Rand_OK);
             if not Rand_OK then
-               pragma Warnings (GNATProve, Off, "statement has no effect");
-               Sanitize (TEK_Buf);
-               pragma Warnings (GNATProve, On, "statement has no effect");
                --  No nonce, no ticket, and the flight is aborted with the
                --  reason.
                Enter_Error_State (S, Entropy_Failure);
@@ -2780,6 +2969,8 @@ is
             --  (CertificateVerify + validation) in this full handshake.
             Plain.EMS := S.HC.Use_EMS;
             Plain.Client_Auth := S.HC.T12.Client_Authed;
+            Plain.Client_Sig_Scheme :=
+              (if S.HC.T12.Client_Authed then S.Auth.Client_Sig_Scheme else Scheme_None);
             --  Bind the SNI this ticket is issued under (RFC 6066 3).
             SPARKTLS.Tickets.Hash_Server_Name (S.HC.Peer_SNI, Plain.SNI_Hash);
             Plain.Created_At :=
@@ -2797,10 +2988,6 @@ is
                Ticket     => Ticket_Buf,
                Ticket_Len => Ticket_Len);
             --  Sealed; the key and the plaintext master secret go.
-            pragma Warnings (GNATProve, Off, "statement has no effect");
-            Sanitize (TEK_Buf);
-            Sanitize (Plain.Secret);
-            pragma Warnings (GNATProve, On, "statement has no effect");
 
             --  Build NewSessionTicket handshake message via RFLX.
             SPARKTLS.Handshake.TLS12.Build_New_Session_Ticket_12
@@ -2852,14 +3039,14 @@ is
      Post =>
        (if OK
         then S.State = S.State'Old
-        else S.State = Error_State and then not Has_Plaintext (S))
+        else S.State = Error_State and then not Has_Plaintext (S) and then Error_State_Scrubbed (S))
    is
       procedure Flight (S : in out Session; Use_384 : in Boolean; OK : out Boolean)
       with
         Post =>
           (if OK
            then S.State = S.State'Old
-           else S.State = Error_State and then not Has_Plaintext (S))
+           else S.State = Error_State and then not Has_Plaintext (S) and then Error_State_Scrubbed (S))
       is
          NST_OK  : Boolean;
          CCS_Out : N32;
@@ -2931,21 +3118,20 @@ is
       Records.Parse_Record_Header
         (Byte_Seq (S.Input.Storage (Ix (S.Input.Read_Pos) .. Ix (S.Input.Write_Pos - 1))), Available (S.Input), Rec);
       if not Rec.OK then
-         --  RFC 5246 7.2.1: alerts are under the current write
-         --  state. We're past the client's CCS (READ side encrypted)
-         --  but before our own CCS (WRITE side still plaintext), so
-         --  the alert MUST be plaintext.
+         --  RFC 5246 7.2.1: alerts are under the current write state
+         --  (plaintext in full handshakes before server CCS; encrypted in
+         --  abbreviated resumes after server CCS).
          if Rec.Bad_Version then
-            Send_Alert_And_Error (S, Protocol_Version, Result);
+            Send_Epoch_Alert_12 (S, Protocol_Version, Result);
          elsif Rec.Overflow then
-            Send_Alert_And_Error (S, Records.Overflow_Error (Rec, Read_Encrypted => True), Result);
+            Send_Epoch_Alert_12 (S, Records.Overflow_Error (Rec, Read_Encrypted => True), Result);
          elsif Rec.Record_Len > 0 then
             --  A complete record with an undefined content type (RFC 5246
             --  6.2.1: ContentType is one of 20..23). Waiting for more input
             --  here left the record unread and the connection hanging
             --  (TLS-Anvil sendNotDefinedRecordTypesWithCCSAndFinished).
             S.Input.Read_Pos := S.Input.Read_Pos + Rec.Record_Len;
-            Send_Alert_And_Error (S, Unexpected_Message, Result);
+            Send_Epoch_Alert_12 (S, Unexpected_Message, Result);
          else
             Result := Need_Input;
          end if;
@@ -2954,7 +3140,7 @@ is
 
       if Rec.Content /= Records.Content_Handshake then
          S.Input.Read_Pos := S.Input.Read_Pos + Rec.Record_Len;
-         Send_Alert_And_Error (S, Unexpected_Message, Result);
+         Send_Epoch_Alert_12 (S, Unexpected_Message, Result);
          return;
       end if;
 
@@ -2964,7 +3150,7 @@ is
       begin
          if Frag_Len > Max_Record_Plaintext + TLS12_Record_Overhead then
             S.Input.Read_Pos := S.Input.Read_Pos + Rec.Record_Len;
-            Send_Alert_And_Error (S, Record_Overflow, Result);
+            Send_Epoch_Alert_12 (S, Record_Overflow, Result);
             return;
          end if;
 
@@ -2979,7 +3165,7 @@ is
                --  tag cannot decrypt, and a decryption failure is
                --  bad_record_mac.
                S.Input.Read_Pos := S.Input.Read_Pos + Rec.Record_Len;
-               Send_Alert_And_Error (S, Bad_Record_MAC, Result);
+               Send_Epoch_Alert_12 (S, Bad_Record_MAC, Result);
                return;
             end if;
          end;
@@ -3158,7 +3344,7 @@ is
       declare
          Connected_OK : Boolean;
       begin
-         Commit_Connected_State (S, Connected_OK);
+         Commit_Connected_State (S, Connected_OK, Reasm_Used => Used (D.Reasm));
          if not Connected_OK then
             Result := Error_Alert;
             return;
@@ -3180,6 +3366,33 @@ is
             if Output_Pending (S) > 0 then
                Result := Has_Output;
             else
+               declare
+                  Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                    (Role           => Role_Server,
+                     Version        => TLS_1_2,
+                     PSK_Resumed    => False,
+                     Cert_Requested => S.HC.Cfg.Request_Client_Cert,
+                     others         => <>);
+                  Next_St : Connection_State;
+                  SM_OK   : Boolean;
+               begin
+                  SPARKTLS.State_Machine.Guard_Transition
+                    (From       => S.State,
+                     Event      => SPARKTLS.State_Machine.Ev_Server_Hello,
+                     Level      => S.Enc_Level,
+                     Ctx        => Ctx,
+                     Reasm_Used => 0,
+                     Next       => Next_St,
+                     OK         => SM_OK);
+                  if not SM_OK
+                    or else (if S.HC.Cfg.Request_Client_Cert
+                             then Next_St /= Wait_Client_Certificate
+                             else Next_St /= Wait_Client_Finished)
+                  then
+                     Send_Alert_And_Error (S, Unexpected_Message, Result);
+                     return;
+                  end if;
+               end;
                if S.HC.Cfg.Request_Client_Cert then
                   Set_State (S, Wait_Client_Certificate);
                else
@@ -3387,6 +3600,7 @@ is
                      pragma
                        Assert_And_Cut
                          (S.State in Connected | Closing
+                          and then S.Enc_Level = Level_Application
                           and then Auth_Invariant (S)
                           and then Policy_Invariant (S)
                           and then Key_Invariant (S));
@@ -3451,13 +3665,57 @@ is
                               Bytes_Out   => A);
                            pragma Assert (A <= N32 (S.Output.Storage'Length));
                         end;
+                        declare
+                           Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                             (Role    => Role_Server,
+                              Version => TLS_1_2,
+                              others  => <>);
+                           Next_St : Connection_State;
+                           SM_OK   : Boolean;
+                        begin
+                           SPARKTLS.State_Machine.Guard_Transition
+                             (From       => S.State,
+                              Event      => SPARKTLS.State_Machine.Ev_Close_Notify,
+                              Level      => S.Enc_Level,
+                              Ctx        => Ctx,
+                              Reasm_Used => 0,
+                              Next       => Next_St,
+                              OK         => SM_OK);
+                           pragma Assert (SM_OK and then Next_St = Closing);
+                        end;
                         Set_State (S, Closing);
+                        pragma Assert_And_Cut
+                          (S.State = Closing
+                           and then S.Enc_Level = Level_Application
+                           and then Auth_Invariant (S)
+                           and then Policy_Invariant (S)
+                           and then Key_Invariant (S));
+                     else
+                        --  TLS-M7: Already in Closing; peer's answering
+                        --  close_notify completes clean shutdown -> Closed.
+                        declare
+                           Ctx     : constant SPARKTLS.State_Machine.Transition_Context :=
+                             (Role    => Role_Server,
+                              Version => TLS_1_2,
+                              others  => <>);
+                           Next_St : Connection_State;
+                           SM_OK   : Boolean;
+                        begin
+                           SPARKTLS.State_Machine.Guard_Transition
+                             (From       => S.State,
+                              Event      => SPARKTLS.State_Machine.Ev_Close_Notify,
+                              Level      => S.Enc_Level,
+                              Ctx        => Ctx,
+                              Reasm_Used => 0,
+                              Next       => Next_St,
+                              OK         => SM_OK);
+                           pragma Assert (SM_OK and then Next_St = Closed);
+                        end;
+                        Set_State (S, Closed);
+                        Sanitize_Keys (S);
+                        pragma Assert_And_Cut
+                          (S.State = Closed and then Session_Secrets_Zeroed (S));
                      end if;
-                     pragma Assert_And_Cut
-                       (S.State in Connected | Closing
-                        and then Auth_Invariant (S)
-                        and then Policy_Invariant (S)
-                        and then Key_Invariant (S));
                      if Output_Pending (S) > 0 then
                         Result := Has_Output;
                      else

@@ -100,7 +100,8 @@ is
      Pre  => State (S) /= Idle and Session_Security_Invariant (S),
      Post =>
        Session_Security_Invariant (S)
-       and (if State (S) = Error_State then Result /= Plaintext_Ready);
+       and (if State (S) = Error_State then Result /= Plaintext_Ready)
+       and (State (S)'Old not in Closed | Error_State or State (S) = State (S)'Old);
 
    --  RFC 8446 6.1: Send a close_notify alert.
    --  Transitions to Closing state.
@@ -209,6 +210,7 @@ private
                           and then (Cfg.Verify_Sig_Algo_Count = 0
                                     or else (for all J in 0 .. Cfg.Verify_Sig_Algo_Count - 1 =>
                                                Is_PQ_Sig_Scheme (Cfg.Verify_Sig_Algos (J))))))
+       and then (not Cfg.Require_Client_Cert or else Cfg.Request_Client_Cert)
        and then
          (not Cfg.Request_Client_Cert
           or else Cfg.Skip_Verify

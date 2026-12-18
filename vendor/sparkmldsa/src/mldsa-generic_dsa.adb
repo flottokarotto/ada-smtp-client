@@ -39,61 +39,13 @@ is
    Max_Sign_Attempts : constant := 8_192;
 
    ----------------------------------------------------------------------------
-   --  Vector sanitisation helpers
-   ----------------------------------------------------------------------------
-
-   procedure Sanitize_Vec_K (V : out Poly_Vec_K)
-     with No_Inline, Global => null
-   is
-   begin
-      for I in K_Index loop
-         Sanitize (V (I));
-      end loop;
-   end Sanitize_Vec_K;
-
-   procedure Sanitize_Vec_L (V : out Poly_Vec_L)
-     with No_Inline, Global => null
-   is
-   begin
-      for I in L_Index loop
-         Sanitize (V (I));
-      end loop;
-   end Sanitize_Vec_L;
-
-   procedure Sanitize_NTT_Vec_K (V : out NTT_Poly_Vec_K)
-     with No_Inline, Global => null
-   is
-   begin
-      for I in K_Index loop
-         Sanitize (V (I));
-      end loop;
-   end Sanitize_NTT_Vec_K;
-
-   procedure Sanitize_NTT_Vec_L (V : out NTT_Poly_Vec_L)
-     with No_Inline, Global => null
-   is
-   begin
-      for I in L_Index loop
-         Sanitize (V (I));
-      end loop;
-   end Sanitize_NTT_Vec_L;
-
-   procedure Sanitize_Hints_K (V : out Hint_Vec_K)
-     with No_Inline, Global => null
-   is
-   begin
-      for I in K_Index loop
-         Sanitize (V (I));
-      end loop;
-   end Sanitize_Hints_K;
-
-   ----------------------------------------------------------------------------
    --  Parameter-dispatched pack/unpack helpers
    ----------------------------------------------------------------------------
 
    procedure Pack_Eta (S : in Poly_Zq; Out_B : out Byte_Seq)
      with Global => null,
-          Pre    => Out_B'First = 0 and Out_B'Length = Eta_Poly_Bytes
+          Pre    => Out_B'First = 0
+                    and then Out_B'Last = Eta_Poly_Bytes - 1
    is
    begin
       if Eta = 2 then
@@ -105,7 +57,8 @@ is
 
    procedure Unpack_Eta (In_B : in Byte_Seq; S : out Poly_Zq; Valid : out Boolean)
      with Global => null,
-          Pre    => In_B'First = 0 and In_B'Length = Eta_Poly_Bytes
+          Pre    => In_B'First = 0
+                    and then In_B'Last = Eta_Poly_Bytes - 1
    is
    begin
       if Eta = 2 then
@@ -117,7 +70,8 @@ is
 
    procedure Pack_Z (Z : in Poly_Zq; Out_B : out Byte_Seq)
      with Global => null,
-          Pre    => Out_B'First = 0 and Out_B'Length = Z_Poly_Bytes
+          Pre    => Out_B'First = 0
+                    and then Out_B'Last = Z_Poly_Bytes - 1
    is
    begin
       if Gamma1_Bits = 17 then
@@ -129,7 +83,8 @@ is
 
    procedure Unpack_Z (In_B : in Byte_Seq; Z : out Poly_Zq)
      with Global => null,
-          Pre    => In_B'First = 0 and In_B'Length = Z_Poly_Bytes
+          Pre    => In_B'First = 0
+                    and then In_B'Last = Z_Poly_Bytes - 1
    is
    begin
       if Gamma1_Bits = 17 then
@@ -304,14 +259,6 @@ is
          Off := Off + 416;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Eta_Chunk);
-      Sanitize (T0_Chunk);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end SK_Encode;
 
    procedure SK_Decode
@@ -361,14 +308,6 @@ is
 
       Valid := All_OK;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Eta_Chunk);
-      Sanitize (T0_Chunk);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end SK_Decode;
 
    procedure Expand_Mask_Vec
@@ -395,14 +334,6 @@ is
          end;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Buf18);
-      Sanitize (Buf20);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Expand_Mask_Vec;
 
    --  Precompute the public matrix A_Hat once before the signing rejection
@@ -441,14 +372,6 @@ is
          Res (I) := Acc;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Prod);
-      Sanitize (Acc);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Mat_Vec_Mul_Precomp;
 
    --  Matrix-vector product in NTT domain, computing A_Hat row-by-row on the
@@ -457,7 +380,7 @@ is
      (Rho    : in  Bytes_32;
       V_Hat  : in  NTT_Poly_Vec_L;
       Res    : out NTT_Poly_Vec_K)
-     with Global => null
+     with Global => null, Always_Terminates
    is
       A_IJ : NTT_Poly_Zq;
       Prod : NTT_Poly_Zq;
@@ -473,14 +396,6 @@ is
          Res (I) := Acc;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Prod);
-      Sanitize (Acc);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Mat_Vec_Mul_NTT;
 
    ----------------------------------------------------------------------------
@@ -541,21 +456,6 @@ is
       H_TR (PK, TR);
       SK_Encode (Rho, Key_K, TR, S1, S2, T0, SK);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Rho_Prime);
-      Sanitize (Key_K);
-      Sanitize_Vec_L (S1);
-      Sanitize_NTT_Vec_L (S1_Hat);
-      Sanitize_Vec_K (S2);
-      Sanitize_NTT_Vec_K (AS1_Hat);
-      Sanitize (T_Poly);
-      Sanitize (T_Sum);
-      Sanitize_Vec_K (T0);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end KeyGen_Internal;
 
    function SK_Valid (SK : in Secret_Key) return Boolean is
@@ -568,17 +468,6 @@ is
       Valid : Boolean;
    begin
       SK_Decode (SK, Rho, Key_K, TR, S1, S2, T0, Valid);
-
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Key_K);
-      Sanitize_Vec_L (S1);
-      Sanitize_Vec_K (S2);
-      Sanitize_Vec_K (T0);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
 
       return Valid;
    end SK_Valid;
@@ -632,21 +521,6 @@ is
          end if;
       end if;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Key_K);
-      Sanitize_Vec_L (S1);
-      Sanitize_NTT_Vec_L (S1_Hat);
-      Sanitize_Vec_K (S2);
-      Sanitize_Vec_K (T0);
-      Sanitize_NTT_Vec_K (AS1_Hat);
-      Sanitize (T_Poly);
-      Sanitize (T_Sum);
-      Sanitize_Vec_K (T0_Calc);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Public_Key;
 
    function Public_Key_Matches_SK
@@ -677,7 +551,21 @@ is
       S2_Hat : out NTT_Poly_Vec_K;
       T0_Hat : out NTT_Poly_Vec_K;
       OK     : out Boolean)
-     with Global => null, No_Inline
+     with Global => null, No_Inline;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Prepare_Sign_Key, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+
+   procedure Prepare_Sign_Key
+     (SK     : in  Secret_Key;
+      Mu     : in  Bytes_64;
+      Rnd    : in  Bytes_32;
+      Rho    : out Bytes_32;
+      RPP    : out Bytes_64;
+      S1_Hat : out NTT_Poly_Vec_L;
+      S2_Hat : out NTT_Poly_Vec_K;
+      T0_Hat : out NTT_Poly_Vec_K;
+      OK     : out Boolean)
    is
       Key_K : Bytes_32;
       TR    : Bytes_64;
@@ -703,16 +591,6 @@ is
          end loop;
       end if;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Key_K);
-      Sanitize_Vec_L (S1);
-      Sanitize_Vec_K (S2);
-      Sanitize_Vec_K (T0);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Prepare_Sign_Key;
 
    procedure Sign_Mu
@@ -732,7 +610,7 @@ is
       Y       : Poly_Vec_L;
       Y_Hat   : NTT_Poly_Vec_L;
       W_Hat   : NTT_Poly_Vec_K;
-      W       : Poly_Vec_K;
+      W       : Poly_Vec_K := (others => (others => 0));
       W1      : W1_Vec_K;
       W1_Enc  : W1_Encoded_T;
       C_Tilde : C_Tilde_Bytes_T;
@@ -741,9 +619,9 @@ is
 
       Prod_H  : NTT_Poly_Zq;
       CS1     : Poly_Zq;
-      CS2     : Poly_Vec_K;
+      CS2     : Poly_Vec_K := (others => (others => 0));
       CT0     : Poly_Zq;
-      Z       : Poly_Vec_L;
+      Z       : Poly_Vec_L := (others => (others => 0));
       W_Minus : Poly_Zq;
       Neg_CT0 : Poly_Zq;
       Hint_R  : Poly_Zq;
@@ -767,6 +645,7 @@ is
 
       for Attempt in Positive range 1 .. Max_Sign_Attempts loop
          pragma Loop_Invariant (Natural (Kappa) = (Attempt - 1) * Natural (L));
+         pragma Loop_Invariant (not OK and then (for all I in Sig'Range => Sig (I) = 0));
 
          Expand_Mask_Vec (RPP, Kappa, Y);
          Kappa := Kappa + U16 (L);
@@ -853,63 +732,33 @@ is
                   end;
 
                   if not Reject2 then
-                     --  Encode signature: c_tilde || z || hint (Algorithm 26)
-                     Sig (0 .. C_Tilde_Len - 1) := C_Tilde;
-                     declare
-                        Off : I32 := C_Tilde_Len;
-                     begin
-                        for I in L_Index loop
-                           pragma Loop_Invariant (Off = C_Tilde_Len + I * Z_Poly_Bytes);
-                           Pack_Z (Z (I), Z_Chunk);
-                           Sig (Off .. Off + Z_Poly_Bytes - 1) := Z_Chunk;
-                           Off := Off + Z_Poly_Bytes;
-                        end loop;
-                        HintBitPack (Hints, H_Enc, H_OK);
-                        if H_OK then
+                     --  Check HintBitPack BEFORE writing Sig so that on any
+                     --  failure path Sig remains all-zero (proves Sign_Mu's
+                     --  fail-closed Post across all parameter sets).
+                     HintBitPack (Hints, H_Enc, H_OK);
+                     if H_OK then
+                        --  Encode signature: c_tilde || z || hint (Algorithm 26)
+                        Sig (0 .. C_Tilde_Len - 1) := C_Tilde;
+                        declare
+                           Off : I32 := C_Tilde_Len;
+                        begin
+                           for I in L_Index loop
+                              pragma Loop_Invariant (Off = C_Tilde_Len + I * Z_Poly_Bytes);
+                              Pack_Z (Z (I), Z_Chunk);
+                              Sig (Off .. Off + Z_Poly_Bytes - 1) := Z_Chunk;
+                              Off := Off + Z_Poly_Bytes;
+                           end loop;
                            Sig (Off .. Off + I32 (Omega) + K - 1) := H_Enc;
                            OK := True;
                            exit;
-                        end if;
-                     end;
+                        end;
+                     end if;
                   end if;
                end;
             end if;
          end;
       end loop;
 
-      --  Scrub every secret intermediate before returning.
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "unused assignment");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (RPP);
-      Sanitize_NTT_Vec_L (S1_Hat);
-      Sanitize_NTT_Vec_K (S2_Hat);
-      Sanitize_NTT_Vec_K (T0_Hat);
-      Sanitize_Vec_L (Y);
-      Sanitize_NTT_Vec_L (Y_Hat);
-      Sanitize_NTT_Vec_K (W_Hat);
-      Sanitize_Vec_K (W);
-      Sanitize (Prod_H);
-      Sanitize (CS1);
-      Sanitize_Vec_K (CS2);
-      Sanitize (CT0);
-      Sanitize_Vec_L (Z);
-      Sanitize (W_Minus);
-      Sanitize (Neg_CT0);
-      Sanitize (Hint_R);
-      Sanitize_Hints_K (Hints);
-      Sanitize (Z_Chunk);
-      Sanitize (W1_Enc);
-      Sanitize (C_Tilde);
-      Sanitize (C_Poly);
-      Sanitize (C_Hat);
-      for I in K_Index loop
-         W1 (I) := (others => 0);
-      end loop;
-      pragma Inspection_Point (W1);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "unused assignment");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Sign_Mu;
 
    procedure Sign_Internal
@@ -924,11 +773,6 @@ is
    begin
       H_Mu_Internal (TR, M_Prime, Mu);
       Sign_Mu (SK, Mu, Rnd, Sig, OK);
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Mu);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Sign_Internal;
 
    procedure Sign
@@ -949,11 +793,6 @@ is
       end if;
       H_Mu_External (TR, Msg, Ctx, Mu);
       Sign_Mu (SK, Mu, Rnd, Sig, OK);
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*not used after the call");
-      Sanitize (Mu);
-      pragma Warnings (GNATprove, On, "*not used after the call");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Sign;
 
    ----------------------------------------------------------------------------
@@ -969,7 +808,7 @@ is
       T1            : T1_Vec_K;
       C_Tilde       : constant C_Tilde_Bytes_T := Sig (0 .. C_Tilde_Len - 1);
       C_Tilde_Check : C_Tilde_Bytes_T;
-      Z             : Poly_Vec_L;
+      Z             : Poly_Vec_L := (others => (others => 0));
       Z_Hat         : NTT_Poly_Vec_L;
       Hints         : Hint_Vec_K;
       H_Enc         : Hint_Encoded_T;

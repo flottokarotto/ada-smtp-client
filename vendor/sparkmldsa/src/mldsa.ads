@@ -322,7 +322,7 @@ private
       Col : in  Byte;
       Row : in  Byte;
       A   : out NTT_Poly_Zq)
-     with No_Inline, Global => null;
+     with No_Inline, Global => null, Always_Terminates;
 
    --  Algorithm 31: RejBoundedPoly(rho' || LE16(Nonce)) via SHAKE256.
    procedure RejBoundedPoly_Eta2
@@ -344,6 +344,7 @@ private
       C       : out Poly_Zq)
      with No_Inline,
           Global => null,
+          Always_Terminates,
           Pre    => C_Tilde'First = 0
                     and C_Tilde'Length in 32 | 48 | 64
                     and Tau in 39 | 49 | 60;

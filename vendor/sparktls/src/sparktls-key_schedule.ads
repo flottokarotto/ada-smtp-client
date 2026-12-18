@@ -63,11 +63,17 @@ is
        and then OKM'Length > 0
        and then (if Context'Length > 0 then Context'First = 0)
        and then Context'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Expand_Label, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.1: Early Secret = HKDF-Extract(0, PSK).
    --  PSK is all zeros for initial handshake (no resumption).
    procedure Derive_Early_Secret (Early : out Digest; PSK : in Bytes_32)
    with Global => null;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Early_Secret, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.1: Handshake Secret from the (EC)DHE / KEM shared secret.
    --  Shared secret length depends on key exchange group:
@@ -78,6 +84,9 @@ is
    with
      Global => null,
      Pre    => Shared'First = 0 and then Shared'Length > 0 and then Shared'Length <= 64;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Handshake_Secret, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.1: Derive client and server handshake traffic secrets.
    --  These are used to encrypt handshake messages after ServerHello.
@@ -93,6 +102,9 @@ is
        and then Client_HS_Secret'Last = 31  --  SHA-256 output
        and then Server_HS_Secret'First = 0
        and then Server_HS_Secret'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_HS_Traffic_Secrets, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.3: Derive traffic key and IV from a traffic secret.
    --  Key = 16 bytes for AES-128-GCM, 32 bytes for ChaCha20-Poly1305.
@@ -107,11 +119,17 @@ is
        and then IV'Last = 11  --  96-bit IV
        and then Secret'First = 0
        and then Secret'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Traffic_Key_IV, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.1: Master Secret = HKDF-Extract(derived, 0).
    --  Derived from handshake secret via Derive-Secret.
    procedure Derive_Master_Secret (Master : out Digest; HS_Secret : in Digest)
    with Global => null;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Master_Secret, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.1: Application traffic secrets from master secret.
    --  These protect all post-handshake application data.
@@ -127,6 +145,9 @@ is
        and then Client_App_Secret'Last = 31  --  SHA-256 output
        and then Server_App_Secret'First = 0
        and then Server_App_Secret'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_App_Traffic_Secrets, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 4.4.4: Finished key for verify_data HMAC.
    procedure Derive_Finished_Key (Finished_Key : out OKM_Seq; Base_Secret : in Byte_Seq)
@@ -137,6 +158,9 @@ is
        and then Finished_Key'Last = 31
        and then Base_Secret'First = 0
        and then Base_Secret'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Finished_Key, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.5: Resumption master secret.
    --  Derived AFTER client Finished (transcript includes client Finished).
@@ -145,6 +169,9 @@ is
    with
      Global => null,
      Pre    => Res_Master'First = 0 and then Res_Master'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Resumption_Master_Secret, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.5: exporter master secret.
    --  exporter_master_secret = Derive-Secret(master, "exp master",
@@ -154,6 +181,9 @@ is
    with
      Global => null,
      Pre    => Exporter_Master'First = 0 and then Exporter_Master'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Exporter_Master_Secret, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 7.5: TLS 1.3 exporter.
    --  TLS-Exporter(label, context, L) =
@@ -173,6 +203,9 @@ is
        and then Context'Length <= 255
        and then (if Context'Length > 0 then Context'First = 0)
        and then Context'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Export_Keying_Material, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  RFC 8446 4.6.1: Derive PSK from resumption master secret + ticket nonce.
    --  PSK = HKDF-Expand-Label(res_master, "resumption", nonce, 32)
@@ -188,6 +221,9 @@ is
        and then Nonce'Length <= 255
        and then (if Nonce'Length > 0 then Nonce'First = 0)
        and then Nonce'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_PSK, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Derive binder key from PSK (for PSK binder in ClientHello)
    --  binder_key = Derive-Secret(early_secret, "res binder", "")
@@ -195,6 +231,9 @@ is
    with
      Global => null,
      Pre    => Binder_Key'First = 0 and then Binder_Key'Last = 31;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Binder_Key, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    ----------------------------------------------------------------------------
    --  SHA-384 variants (for TLS_AES_256_GCM_SHA384)
@@ -214,15 +253,24 @@ is
        and then OKM'Length > 0
        and then (if Context'Length > 0 then Context'First = 0)
        and then Context'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Expand_Label_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Early_Secret_384 (Early : out Digest_384; PSK : in Bytes_48)
    with Global => null;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Early_Secret_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Handshake_Secret_384
      (HS_Secret : out Digest_384; Shared : in Byte_Seq; Early_Secret : in Digest_384)
    with
      Global => null,
      Pre    => Shared'First = 0 and then Shared'Length > 0 and then Shared'Length <= 64;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Handshake_Secret_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_HS_Traffic_Secrets_384
      (Client_HS_Secret : out HKDF384.OKM384_Seq;
@@ -236,6 +284,9 @@ is
        and then Client_HS_Secret'Last = 47
        and then Server_HS_Secret'First = 0
        and then Server_HS_Secret'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_HS_Traffic_Secrets_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Traffic_Key_IV_256
      (Key : out HKDF384.OKM384_Seq; IV : out HKDF384.OKM384_Seq; Secret : in Byte_Seq)
@@ -248,9 +299,15 @@ is
        and then IV'Last = 11
        and then Secret'First = 0
        and then Secret'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Traffic_Key_IV_256, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Master_Secret_384 (Master : out Digest_384; HS_Secret : in Digest_384)
    with Global => null;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Master_Secret_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_App_Traffic_Secrets_384
      (Client_App_Secret : out HKDF384.OKM384_Seq;
@@ -264,6 +321,9 @@ is
        and then Client_App_Secret'Last = 47
        and then Server_App_Secret'First = 0
        and then Server_App_Secret'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_App_Traffic_Secrets_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Finished_Key_384
      (Finished_Key : out HKDF384.OKM384_Seq; Base_Secret : in Byte_Seq)
@@ -274,12 +334,18 @@ is
        and then Finished_Key'Last = 47
        and then Base_Secret'First = 0
        and then Base_Secret'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Finished_Key_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Resumption_Master_Secret_384
      (Res_Master : out HKDF384.OKM384_Seq; Master : in Digest_384; Transcript_Hash : in Digest_384)
    with
      Global => null,
      Pre    => Res_Master'First = 0 and then Res_Master'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Resumption_Master_Secret_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Exporter_Master_Secret_384
      (Exporter_Master : out HKDF384.OKM384_Seq;
@@ -288,6 +354,9 @@ is
    with
      Global => null,
      Pre    => Exporter_Master'First = 0 and then Exporter_Master'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Exporter_Master_Secret_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Export_Keying_Material_384
      (Output          : out HKDF384.OKM384_Seq;
@@ -306,6 +375,9 @@ is
        and then Context'Length <= 255
        and then (if Context'Length > 0 then Context'First = 0)
        and then Context'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Export_Keying_Material_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_PSK_384
      (PSK : out HKDF384.OKM384_Seq; Res_Master : in Byte_Seq; Nonce : in Byte_Seq)
@@ -319,10 +391,16 @@ is
        and then Nonce'Length <= 255
        and then (if Nonce'Length > 0 then Nonce'First = 0)
        and then Nonce'Last < N32'Last - 256;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_PSK_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    procedure Derive_Binder_Key_384 (Binder_Key : out HKDF384.OKM384_Seq; PSK : in Bytes_48)
    with
      Global => null,
      Pre    => Binder_Key'First = 0 and then Binder_Key'Last = 47;
+   pragma Warnings (GNATprove, Off, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Binder_Key_384, "strub", "internal");
+   pragma Warnings (GNATprove, On, "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
 end SPARKTLS.Key_Schedule;

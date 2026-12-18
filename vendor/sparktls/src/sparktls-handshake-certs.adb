@@ -16,62 +16,43 @@ is
    use type RBT.Bit_Length;
 
    ------------------------------------------------------------------
-   --  RFLX-to-X.509 copy helpers shared by TLS 1.2 and TLS 1.3
+   --  RFLX-to-X.509 single-copy parse helpers shared by TLS 1.2 & 1.3
    ------------------------------------------------------------------
 
-   --  Copy a single RFLX-shape cert blob (1-based RBT.Bytes index) into
-   --  the X509 Byte_Seq (0-based X509 index). Isolates the index
-   --  conversion + loop-invariant arithmetic from the parent
-   --  Parse_Certificate_Chain_13 body so the prover sees a tight
-   --  obligation rather than a deeply-nested cascade.
-
-   procedure Copy_Cert_To_X509 (Cert_RFLX : in RBT.Bytes; Cert_X : out X509.Byte_Seq) is
-   begin
-      Cert_X := (others => 0);
-      for J in Natural range 0 .. Cert_X'Length - 1 loop
-         pragma
-           Loop_Invariant
-             (J in 0 .. Cert_X'Length - 1
-                and J <= Max_Cert_DER - 1
-                and X509.N32 (J) in Cert_X'Range
-                and RBT.Index (J + 1) in Cert_RFLX'Range);
-         Cert_X (X509.N32 (J)) := X509.Byte (Cert_RFLX (RBT.Index (J + 1)));
-      end loop;
-   end Copy_Cert_To_X509;
-
-   procedure Parse_X509_From_RFLX
-     (Cert_RFLX : in RBT.Bytes; C_Len : in N32; Cert : out X509.Certificate; OK : out Boolean)
+   procedure Parse_And_Store_Peer_Leaf
+     (Cert_RFLX : in     RBT.Bytes;
+      D         : in out SPARKTLS.HS_Pool.HS_Data;
+      C_Len     : in     N32)
    is
-      Cert_X : X509.Byte_Seq (0 .. X509.N32 (C_Len) - 1);
+      P_OK : Boolean;
    begin
-      pragma Assert (X509.N32 (C_Len) <= X509.N32 (Max_Cert_DER));
-      pragma Assert (Cert_X'Last < X509.N32'Last);
-      Copy_Cert_To_X509 (Cert_RFLX, Cert_X);
-      X509.Parse (Cert_X, Cert, OK);
-   end Parse_X509_From_RFLX;
-
-   --  Same as Copy_Cert_To_X509 but into the D.Peer_Leaf.DER buffer
-   --  region (0-based, capacity Max_Cert_DER_Len).
-
-   procedure Copy_Cert_To_Peer_DER
-     (Cert_RFLX : in RBT.Bytes; D : in out SPARKTLS.HS_Pool.HS_Data; C_Len : in N32) is
-   begin
-      --  Ordering discipline: clear Present before touching any other
-      --  component. While Present is False the Pool_Entry predicate is
-      --  trivially true, so the writes below carry no proof burden; the
-      --  entry only becomes "valid" again at the caller's Present write.
+      --  Ordering discipline: clear Present before mutating DER/Cert so
+      --  Pool_Entry's predicate is only checked when Present becomes True.
       D.Peer_Leaf.Present := False;
       D.Peer_Leaf.DER_Len := X509.N32 (C_Len);
       for I in N32 range 0 .. C_Len - 1 loop
          pragma Loop_Invariant (I in 0 .. C_Len - 1 and RBT.Index (I + 1) in Cert_RFLX'Range);
          D.Peer_Leaf.DER (X509.N32 (I)) := Byte (Cert_RFLX (RBT.Index (I + 1)));
       end loop;
-   end Copy_Cert_To_Peer_DER;
+      X509.Parse (D.Peer_Leaf.DER (0 .. X509.N32 (C_Len) - 1), D.Peer_Leaf.Cert, P_OK);
+      if P_OK and then X509.Is_Valid (D.Peer_Leaf.Cert) then
+         X509.Lemma_Name_Constraints_Vetted_In
+           (D.Peer_Leaf.DER, D.Peer_Leaf.DER_Len, D.Peer_Leaf.Cert);
+         D.Peer_Leaf.Present := True;
+      else
+         D.Peer_Leaf.Present := False;
+      end if;
+   end Parse_And_Store_Peer_Leaf;
 
-   procedure Store_Intermediate
-     (Cert_RFLX : in RBT.Bytes; Cert : in X509.Certificate; C_Len : in N32; Target : out Pool_Entry)
+   procedure Parse_And_Store_Intermediate
+     (Cert_RFLX : in  RBT.Bytes;
+      C_Len     : in  N32;
+      Target    : out Pool_Entry;
+      OK        : out Boolean)
    is
       DER_Copy : Cert_DER_Buf := (others => 0);
+      C        : X509.Certificate;
+      P_OK     : Boolean;
    begin
       for I in N32 range 0 .. C_Len - 1 loop
          pragma
@@ -81,8 +62,16 @@ is
                 and RBT.Index (I + 1) in Cert_RFLX'Range);
          DER_Copy (X509.N32 (I)) := X509.Byte (Cert_RFLX (RBT.Index (I + 1)));
       end loop;
-      Target := (Cert => Cert, DER => DER_Copy, DER_Len => X509.N32 (C_Len), Present => True);
-   end Store_Intermediate;
+      X509.Parse (DER_Copy (0 .. X509.N32 (C_Len) - 1), C, P_OK);
+      if P_OK and then X509.Is_Valid (C) then
+         X509.Lemma_Name_Constraints_Vetted_In (DER_Copy, X509.N32 (C_Len), C);
+         Target := (Cert => C, DER => DER_Copy, DER_Len => X509.N32 (C_Len), Present => True);
+         OK := True;
+      else
+         Target := (Cert => C, DER => (others => 0), DER_Len => 0, Present => False);
+         OK := False;
+      end if;
+   end Parse_And_Store_Intermediate;
 
    procedure Parse_Certificate_Chain_12
      (HC     : in out Engaged_Context;
@@ -186,30 +175,15 @@ is
                               pragma Assert (Cert_RFLX'Length = RBT.Length (C_Len));
                               C12_Entry.Get_Cert_Data (E_Ctx, Cert_RFLX);
                               if Cert_Idx = 0 then
-                                 Copy_Cert_To_Peer_DER (Cert_RFLX, D, C_Len);
-                                 declare
-                                    P_OK : Boolean;
-                                 begin
-                                    Parse_X509_From_RFLX (Cert_RFLX, C_Len, D.Peer_Leaf.Cert, P_OK);
-                                    D.Peer_Leaf.Present :=
-                                      P_OK and then X509.Is_Valid (D.Peer_Leaf.Cert);
-                                    pragma
-                                      Assert
-                                        (if D.Peer_Leaf.Present
-                                           then
-                                             X509.Spans_Valid
-                                                        (D.Peer_Leaf.Cert,
-                                                         X509.N32 (D.Peer_Leaf.DER_Len) - 1));
-                                 end;
+                                 Parse_And_Store_Peer_Leaf (Cert_RFLX, D, C_Len);
                               elsif D.Peer_Int_Count < Max_Pool_Size then
                                  declare
                                     Idx  : constant Natural := D.Peer_Int_Count;
-                                    C    : X509.Certificate;
                                     P_OK : Boolean;
                                  begin
-                                    Parse_X509_From_RFLX (Cert_RFLX, C_Len, C, P_OK);
-                                    if P_OK and then X509.Is_Valid (C) then
-                                       Store_Intermediate (Cert_RFLX, C, C_Len, D.Peer_Ints (Idx));
+                                    Parse_And_Store_Intermediate
+                                      (Cert_RFLX, C_Len, D.Peer_Ints (Idx), P_OK);
+                                    if P_OK then
                                        D.Peer_Int_Count := D.Peer_Int_Count + 1;
                                     end if;
                                  end;

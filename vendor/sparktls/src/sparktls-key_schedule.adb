@@ -79,11 +79,6 @@ is
 
       SPARKTLSCrypto.HKDF.Expand (OKM, PRK, HKDF_Label);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (HKDF_Label);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Expand_Label;
 
    procedure Derive_Early_Secret (Early : out Digest; PSK : in Bytes_32) is
@@ -104,11 +99,6 @@ is
         (OKM => Derived, PRK => Early_Secret, Label => Label_Derived, Context => Empty_Hash);
       SPARKTLSCrypto.HKDF.Extract (PRK => HS_Secret, IKM => Shared, Salt => Byte_Seq (Derived));
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM (Derived);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Handshake_Secret;
 
    procedure Derive_HS_Traffic_Secrets
@@ -147,11 +137,6 @@ is
         (OKM => Derived, PRK => HS_Secret, Label => Label_Derived, Context => Empty_Hash);
       SPARKTLSCrypto.HKDF.Extract (PRK => Master, IKM => All_Zeroes, Salt => Byte_Seq (Derived));
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM (Derived);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Master_Secret;
 
    procedure Derive_App_Traffic_Secrets
@@ -221,12 +206,6 @@ is
       Expand_Label
         (OKM => Output, PRK => Derived_PRK, Label => Label_Exporter, Context => Context_Hash);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM (Derived);
-      Scrub_Digest (Derived_PRK);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Export_Keying_Material;
 
    procedure Derive_PSK (PSK : out OKM_Seq; Res_Master : in Byte_Seq; Nonce : in Byte_Seq) is
@@ -245,11 +224,6 @@ is
       Expand_Label
         (OKM => Binder_Key, PRK => Early, Label => Label_Res_Binder, Context => Empty_Hash);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_Digest (Early);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Binder_Key;
 
    ----------------------------------------------------------------------------
@@ -291,11 +265,6 @@ is
 
       HKDF384.Expand (OKM, PRK, HKDF_Label);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (HKDF_Label);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Expand_Label_384;
 
    procedure Derive_Early_Secret_384 (Early : out Digest_384; PSK : in Bytes_48) is
@@ -316,11 +285,6 @@ is
         (OKM => Derived, PRK => Early_Secret, Label => Label_Derived, Context => Empty_Hash);
       HKDF384.Extract (HS_Secret, Shared, Byte_Seq (Derived));
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM384 (Derived);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Handshake_Secret_384;
 
    procedure Derive_HS_Traffic_Secrets_384
@@ -363,11 +327,6 @@ is
         (OKM => Derived, PRK => HS_Secret, Label => Label_Derived, Context => Empty_Hash);
       HKDF384.Extract (Master, All_Zeroes, Byte_Seq (Derived));
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM384 (Derived);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Master_Secret_384;
 
    procedure Derive_App_Traffic_Secrets_384
@@ -448,12 +407,6 @@ is
       Expand_Label_384
         (OKM => Output, PRK => Derived_PRK, Label => Label_Exporter, Context => Context_Hash);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_OKM384 (Derived);
-      Scrub_Digest_384 (Derived_PRK);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Export_Keying_Material_384;
 
    procedure Derive_PSK_384
@@ -473,11 +426,6 @@ is
       Expand_Label_384
         (OKM => Binder_Key, PRK => Early, Label => Label_Res_Binder, Context => Empty_Hash);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Scrub_Digest_384 (Early);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Derive_Binder_Key_384;
 
 end SPARKTLS.Key_Schedule;

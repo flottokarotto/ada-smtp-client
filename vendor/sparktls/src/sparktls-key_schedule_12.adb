@@ -89,15 +89,6 @@ is
          end if;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Combined);
-      Sanitize (P_Input);
-      Scrub_Digest_256 (A_Val);
-      Scrub_Digest_256 (A_In);
-      Scrub_Digest_256 (P_Val);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end PRF_SHA256;
 
    procedure PRF_SHA384
@@ -146,15 +137,6 @@ is
          end if;
       end loop;
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Combined);
-      Sanitize (P_Input);
-      Scrub_Digest_384 (A_Val);
-      Scrub_Digest_384 (A_In);
-      Scrub_Digest_384 (P_Val);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end PRF_SHA384;
 
    procedure Derive_Master_Secret_12
@@ -242,11 +224,6 @@ is
       Pos := Pos + IV_Len;
       Server_IV (0 .. IV_Len - 1) := Key_Block (Pos .. Pos + IV_Len - 1);
 
-      pragma Warnings (GNATprove, Off, "statement has no effect");
-      pragma Warnings (GNATprove, Off, "*is set by*");
-      Sanitize (Key_Block);
-      pragma Warnings (GNATprove, On, "*is set by*");
-      pragma Warnings (GNATprove, On, "statement has no effect");
    end Expand_Keys_12;
 
    procedure Compute_Finished_12

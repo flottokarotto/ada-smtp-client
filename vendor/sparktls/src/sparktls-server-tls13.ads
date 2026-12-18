@@ -23,7 +23,7 @@ is
      Post =>
        S.State not in Connected | Closing
        and then (if S.State = Error_State
-                 then not Has_Plaintext (S) and then Result /= Plaintext_Ready);
+                 then not Has_Plaintext (S) and then Error_State_Scrubbed (S) and then Result /= Plaintext_Ready);
 
    procedure Advance_Handshake_13
      (S      : in out Server_Session;
@@ -49,7 +49,8 @@ is
        and then Empty_Records_Bounded_RFC_8446_5_2 (S)
        and then Auth_Invariant (S)
        and then Policy_Invariant (S)
-       and then Key_Invariant (S),
+       and then Key_Invariant (S)
+       and then S.Enc_Level = Level_Application,
      Post =>
        Session_Security_Invariant (S)
        and then (if S.State = Error_State then Result /= Plaintext_Ready);

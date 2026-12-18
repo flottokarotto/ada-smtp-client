@@ -14,28 +14,51 @@ is
    ----------------------------------------------------------------------------
    --  Squeeze one block from a copy of the sponge
    ----------------------------------------------------------------------------
+   --  Wipe un-strubbed libkeccak stack frames and red zone (~560 B) below
+   --  caller's strub watermark, and clear caller-saved GPRs via -fstrub=all
+   --  and -fzero-call-used-regs=used.
+   procedure Scrub_Keccak_Subframe with No_Inline, Global => null is
+      Pad : Byte_Seq (0 .. 1023);
+   begin
+      Pad := (others => 0);
+      pragma Warnings (GNATprove, Off, "statement has no effect");
+      pragma Inspection_Point (Pad);
+      pragma Warnings (GNATprove, On, "statement has no effect");
+   end Scrub_Keccak_Subframe;
+
    --  We extract from a COPY of the pool so the original stays in
    --  Updating state and can keep absorbing new entropy. libkeccak's
    --  Extract auto-finalizes on first call.
+   --  ENT-R6-M1: Squeeze output plus a 32-byte domain-separated rekey block
+   --  from a copy of the sponge, then re-initialize and absorb the rekey
+   --  material back into Pool for backtracking resistance (forward secrecy).
    procedure Squeeze_Block
-     (Pool  : SHAKE.SHAKE256.Context;
+     (Pool  : in out SHAKE.SHAKE256.Context;
       Block : out Byte_Seq)
-   with Pre => SHAKE.SHAKE256.State_Of (Pool) = SHAKE.SHAKE256.Updating
-               --  The single caller (Generate) passes a 32-byte
-               --  fixed buffer. We bound the length here so the
-               --  prover can show the local KBlock array index
-               --  expression `1 .. Block'Length` fits inside
-               --  Keccak.Types.Index_Number (0 .. Natural'Last - 1).
-               and Block'Length <= 1024
+   with Pre  => SHAKE.SHAKE256.State_Of (Pool) = SHAKE.SHAKE256.Updating
+                --  The single caller (Generate) passes a 32-byte
+                --  fixed buffer. We bound the length here so the
+                --  prover can show the local KBlock array index
+                --  expression `1 .. Block'Length + 32` fits inside
+                --  Keccak.Types.Index_Number (0 .. Natural'Last - 1).
+                and Block'Length <= 1024,
+        Post => SHAKE.SHAKE256.State_Of (Pool) = SHAKE.SHAKE256.Updating
    is
-      Copy : SHAKE.SHAKE256.Context := Pool;
-      KBlock : Keccak.Types.Byte_Array (1 .. Block'Length);
+      Rekey_Len : constant := 32;
+      Copy      : SHAKE.SHAKE256.Context := Pool;
+      KBlock    : Keccak.Types.Byte_Array (1 .. Block'Length + Rekey_Len);
    begin
       SHAKE.SHAKE256.Extract (Copy, KBlock);
       for I in Block'Range loop
          Block (I) :=
            Byte (KBlock (KBlock'First + (I - Block'First)));
       end loop;
+      --  Ratchet Pool forward so a post-Generate compromise cannot replay Block
+      --  (local Copy/KBlock stack frames are scrubbed by -fstrub=all on return).
+      SHAKE.SHAKE256.Init (Pool);
+      SHAKE.SHAKE256.Update
+        (Pool, KBlock (Block'Length + 1 .. Block'Length + Rekey_Len));
+      Scrub_Keccak_Subframe;
    end Squeeze_Block;
 
    ----------------------------------------------------------------------------
@@ -81,6 +104,10 @@ is
       --  (others => <>) which SPARK forbids.
       OK := False;
       State.Initialized := False;
+      State.Timer_GCD := 0;
+      State.Prev_Time := 0;
+      State.Prev_Delta := 0;
+      State.Prev_Delta2 := 0;
       State.OSR := OSR;   --  before Reset_Health: the cutoffs scale with it
       State.Last_Health := Healthy;
 
@@ -110,10 +137,20 @@ is
       --  health failure here is retried at the next oversampling rate,
       --  as jitterentropy's start-up does; a permanent one, or reaching
       --  Max_OSR, fails Init.
+      --  ENT-H2: Power-up loop MUST start with zeroed timer/derivative state
+      --  so Measure_Jitter collects raw unnormalized deltas.
+      pragma Assert
+        (State.Timer_GCD = 0
+         and then State.Prev_Time = 0
+         and then State.Prev_Delta = 0
+         and then State.Prev_Delta2 = 0);
+
       loop
          pragma Loop_Invariant
            (SHAKE.SHAKE256.State_Of (State.Pool) =
-              SHAKE.SHAKE256.Updating);
+              SHAKE.SHAKE256.Updating
+            and then not State.Initialized
+            and then State.Timer_GCD = 0);
          pragma Loop_Variant (Decreases => Retries);
          Health.Reset_Health (State);
          Stuck_Count := 0;
@@ -121,7 +158,9 @@ is
          for I in Deltas'Range loop
             pragma Loop_Invariant
               (SHAKE.SHAKE256.State_Of (State.Pool) =
-                 SHAKE.SHAKE256.Updating);
+                 SHAKE.SHAKE256.Updating
+               and then not State.Initialized
+               and then State.Timer_GCD = 0);
             Noise.Measure_Jitter (State, Dt, Stuck);
             Health.Check_Health (State, Dt, Stuck, Status);
             if Status = Permanent then
@@ -161,8 +200,8 @@ is
          end if;
       end loop;
 
-      --  GCD too large means timer resolution is too coarse
-      if G >= Unsigned_64'Last / 2 then
+      --  GCD too large means timer resolution is too coarse (ENT-M1).
+      if G >= Max_Timer_GCD then
          return;
       end if;
       State.Timer_GCD := G;
@@ -178,6 +217,7 @@ is
             end if;
          end loop;
          if Nonzero < Powerup_Loops / 2 then
+            State.Timer_GCD := 0;
             return;  --  Insufficient variation
          end if;
       end;
@@ -214,10 +254,15 @@ is
 
       --  Latch the generator off: nothing is handed back, and only a new
       --  Init brings it back.
-      procedure Latch_Off is
+      procedure Latch_Off
+      with Post => SHAKE.SHAKE256.State_Of (State.Pool) =
+                     SHAKE.SHAKE256.Updating
+                   and then (for all I in Output'Range => Output (I) = 0)
+                   and then not State.Initialized
+      is
       begin
          Output := (others => 0);
-         State.Initialized := False;
+         Sanitize (State);
          State.Last_Health := Permanent;
       end Latch_Off;
    begin
@@ -233,7 +278,8 @@ is
       loop
          pragma Loop_Invariant
            (SHAKE.SHAKE256.State_Of (State.Pool) =
-              SHAKE.SHAKE256.Updating);
+              SHAKE.SHAKE256.Updating
+            and then not OK);
          pragma Loop_Variant (Decreases => Budget);
          Restart := False;
          Budget_Start := Budget;
@@ -243,7 +289,8 @@ is
          while Pos <= Output'Last and then not Restart loop
             pragma Loop_Invariant
               (SHAKE.SHAKE256.State_Of (State.Pool) =
-                 SHAKE.SHAKE256.Updating);
+                 SHAKE.SHAKE256.Updating
+               and then not OK);
             pragma Loop_Invariant (Pos >= Output'First and Pos <= Output'Last);
             pragma Loop_Invariant (not Restart and Budget = Budget_Start);
 
@@ -256,7 +303,8 @@ is
             loop
                pragma Loop_Invariant
                  (SHAKE.SHAKE256.State_Of (State.Pool) =
-                    SHAKE.SHAKE256.Updating);
+                    SHAKE.SHAKE256.Updating
+                  and then not OK);
                pragma Loop_Invariant (not Restart and Budget = Budget_Start);
                Noise.Measure_Jitter (State, Dt, Stuck);
                Health.Check_Health (State, Dt, Stuck, Status);
@@ -329,5 +377,27 @@ is
 
       OK := True;
    end Generate;
+
+   ----------------------------------------------------------------------------
+   --  Sanitize
+   ----------------------------------------------------------------------------
+
+   procedure Sanitize (State : in out Entropy_State) is
+   begin
+      SHAKE.SHAKE256.Init (State.Pool);
+      State.Jitter_State := (others => 0);
+      State.Prev_Time    := 0;
+      State.Prev_Delta   := 0;
+      State.Prev_Delta2  := 0;
+      State.Timer_GCD    := 0;
+      State.Mem          := (others => 0);
+      State.Mem_Location := 0;
+      State.Xo           := (S0 => 0, S1 => 0, S2 => 0, S3 => 0);
+      Health.Reset_Health (State);
+      State.Initialized  := False;
+      pragma Warnings (GNATprove, Off, "statement has no effect");
+      pragma Inspection_Point (State);
+      pragma Warnings (GNATprove, On, "statement has no effect");
+   end Sanitize;
 
 end SPARKEntropy;

@@ -77,11 +77,21 @@ is
       PK : out Public_Key;
       SK : out Secret_Key)
      with Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (KeyGen_Internal, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Check that an expanded secret key's s1 and s2 encodings contain only
    --  coefficients in [-eta, eta].
    function SK_Valid (SK : in Secret_Key) return Boolean
      with Global => null;
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (SK_Valid, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Derive the exact public key corresponding to an expanded secret key.
    --  Sets OK = True iff SK_Valid holds, tr = SHAKE256(PK, 64), and t0 matches.
@@ -90,7 +100,13 @@ is
       PK : out Public_Key;
       OK : out Boolean)
      with Global => null,
+          Always_Terminates,
           Post   => (if not OK then (for all I in PK'Range => PK (I) = 0));
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Derive_Public_Key, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Check that PK is the exact public key corresponding to SK:
    --  verifies SK_Valid, rho equality, tr = SHAKE256(PK, 64), and recomputes
@@ -118,8 +134,14 @@ is
      with Global => null,
           Pre    => (Msg'Length = 0 or else Msg'Last <= I32 (Natural'Last - 1))
                     and (Ctx'Length = 0 or else Ctx'Last <= I32 (Natural'Last - 1)),
-          Post   => (if Ctx'Length > Max_Context_Len then
-                       not OK and (for all I in Sig'Range => Sig (I) = 0));
+          Post   => (if Ctx'Length > Max_Context_Len then not OK)
+                    and then (if not OK then
+                                (for all I in Sig'Range => Sig (I) = 0));
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Sign, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  Internal FIPS 204 Algorithm 7: ML-DSA.Sign_internal (for ACVP).
    procedure Sign_Internal
@@ -130,7 +152,13 @@ is
       OK      : out Boolean)
      with Global => null,
           Pre    => M_Prime'Length = 0
-                    or else M_Prime'Last <= I32 (Natural'Last - 1);
+                    or else M_Prime'Last <= I32 (Natural'Last - 1),
+          Post   => (if not OK then (for all I in Sig'Range => Sig (I) = 0));
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Sign_Internal, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    --  External-mu signing (takes precomputed 64-byte mu = SHAKE256(tr || M')).
    procedure Sign_Mu
@@ -139,7 +167,13 @@ is
       Rnd : in  Bytes_32;
       Sig : out Signature;
       OK  : out Boolean)
-     with Global => null;
+     with Global => null,
+          Post   => (if not OK then (for all I in Sig'Range => Sig (I) = 0));
+   pragma Warnings (GNATprove, Off,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
+   pragma Machine_Attribute (Sign_Mu, "strub", "internal");
+   pragma Warnings (GNATprove, On,
+                    "pragma ""MACHINE_ATTRIBUTE"" ignored*");
 
    ----------------------------------------------------------------------------
    --  Verification (FIPS 204 Algorithms 3 & 8)

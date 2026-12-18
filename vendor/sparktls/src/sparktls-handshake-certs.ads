@@ -48,61 +48,37 @@ is
             HC.Cfg.Local /= null
             and then SPARKTLS.Handshake.Server_Msgs.Local_Config_Valid (HC.Cfg.Local));
 
-   --  Shared RFLX-to-X509 copy helpers (were duplicated verbatim in
-   --  Client.TLS12; deduplicated 2026-08-27, see task #116).
-   procedure Copy_Cert_To_X509
-     (Cert_RFLX : in RFLX.RFLX_Builtin_Types.Bytes; Cert_X : out X509.Byte_Seq)
-   with
-     Pre =>
-       Cert_RFLX'First = 1
-       and then Cert_X'First = 0
-       and then Cert_X'Length > 0
-       and then Cert_X'Length <= Max_Cert_DER
-       and then Natural (Cert_RFLX'Length) = Cert_X'Length;
-
-   procedure Parse_X509_From_RFLX
-     (Cert_RFLX : in RFLX.RFLX_Builtin_Types.Bytes;
-      C_Len     : in N32;
-      Cert      : out X509.Certificate;
-      OK        : out Boolean)
-   with
-     Pre  =>
-       C_Len > 0
-       and then C_Len <= N32 (Max_Cert_DER)
-       and then Cert_RFLX'First = 1
-       and then Cert_RFLX'Length = RFLX.RFLX_Builtin_Types.Length (C_Len),
-     Post => (if OK then X509.Is_Valid (Cert) and X509.Spans_Valid (Cert, X509.N32 (C_Len) - 1));
-
-   procedure Copy_Cert_To_Peer_DER
-     (Cert_RFLX : in RFLX.RFLX_Builtin_Types.Bytes;
+   --  Copy an RFLX leaf cert blob ONCE into D.Peer_Leaf.DER and parse directly
+   --  into D.Peer_Leaf.Cert so Pool_Entry's predicate (including
+   --  X509.Name_Constraints_Vetted) is proved at the hostile-input boundary.
+   procedure Parse_And_Store_Peer_Leaf
+     (Cert_RFLX : in     RFLX.RFLX_Builtin_Types.Bytes;
       D         : in out SPARKTLS.HS_Pool.HS_Data;
-      C_Len     : in N32)
+      C_Len     : in     N32)
    with
      Pre  =>
        Cert_RFLX'First = 1
        and then Cert_RFLX'Length = RFLX.RFLX_Builtin_Types.Length (C_Len)
        and then C_Len > 0
        and then C_Len <= N32 (Max_Cert_DER),
-     --  Control-plane framing is AUTOMATIC now: this subprogram
-     --  only receives the data-plane record (#106).
      Post =>
        D.Peer_Leaf.DER_Len = X509.N32 (C_Len)
-       and then not D.Peer_Leaf.Present
+       and then D.Peer_Int_Count = D.Peer_Int_Count'Old
        and then SPARKTLS_Reassembly.Used (D.Reasm) = SPARKTLS_Reassembly.Used (D.Reasm)'Old;
 
-   procedure Store_Intermediate
-     (Cert_RFLX : in RFLX.RFLX_Builtin_Types.Bytes;
-      Cert      : in X509.Certificate;
-      C_Len     : in N32;
-      Target    : out Pool_Entry)
+   --  Copy an RFLX intermediate cert blob ONCE into Target.DER and parse
+   --  directly into Target.Cert, setting Target.Present iff parse succeeds.
+   procedure Parse_And_Store_Intermediate
+     (Cert_RFLX : in  RFLX.RFLX_Builtin_Types.Bytes;
+      C_Len     : in  N32;
+      Target    : out Pool_Entry;
+      OK        : out Boolean)
    with
      Pre  =>
        Cert_RFLX'First = 1
-       and Cert_RFLX'Length = RFLX.RFLX_Builtin_Types.Length (C_Len)
-       and C_Len > 0
-       and C_Len <= N32 (Max_Cert_DER)
-       and X509.Is_Valid (Cert)
-       and X509.Spans_Valid (Cert, X509.N32 (C_Len) - 1),
-     Post => Target.Present;
+       and then Cert_RFLX'Length = RFLX.RFLX_Builtin_Types.Length (C_Len)
+       and then C_Len > 0
+       and then C_Len <= N32 (Max_Cert_DER),
+     Post => Target.Present = OK;
 
 end SPARKTLS.Handshake.Certs;

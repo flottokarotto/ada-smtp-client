@@ -211,11 +211,12 @@ is
    with
      Pre  =>
        Cert_DER'First = 0
-       and Cert_DER'Last < 2 ** 31 - 257
-       and Issuer_DER'First = 0
-       and Issuer_DER'Last < 2 ** 31 - 257
-       and X509.Spans_Valid (Cert, Cert_DER'Last)
-       and X509.Spans_Valid (Issuer, Issuer_DER'Last),
+       and then Cert_DER'Last < 2 ** 31 - 257
+       and then Issuer_DER'First = 0
+       and then Issuer_DER'Last < 2 ** 31 - 257
+       and then X509.Spans_Valid (Cert, Cert_DER'Last)
+       and then X509.Spans_Valid (Issuer, Issuer_DER'Last)
+       and then X509.Name_Constraints_Vetted (Issuer_DER, Issuer),
      Post =>
        (if Validate_Link'Result = Valid
         then

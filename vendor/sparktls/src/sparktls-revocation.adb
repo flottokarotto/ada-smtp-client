@@ -499,10 +499,11 @@ is
       Issuer_DER   : in     X509.Byte_Seq; Issuer : in X509.Certificate;
       Now          : in     X509.Date_Time;
       Skew_Seconds : in     Natural;
-      Eff_PQ       : in     Post_Quantum_Policy;
-      Min_RSA_Bits : in     Natural;
-      CRLs         : in     CRL_Store_Access;
-      Signs        :    out Boolean)
+      Eff_PQ         : in     Post_Quantum_Policy;
+      Min_RSA_Bits   : in     Natural;
+      CRLs           : in     CRL_Store_Access;
+      Hard_Fail_Mode : in     Boolean;
+      Signs          :    out Boolean)
    with Pre => Resp_DER'First = 0 and Resp_DER'Last < Max_OCSP_Response
                and X509.OCSP.Is_Valid (V)
                and X509.OCSP.Spans_Valid (V, Resp_DER'Last)
@@ -554,7 +555,9 @@ is
                     and then Signed_By (Resp_DER, V, Cand)
                   then
                      declare
-                        Revoked : Boolean := False;
+                        Revoked     : Boolean := False;
+                        Delegate_OK : Boolean :=
+                          X509.Has_OCSP_NoCheck (Cand) or else not Hard_Fail_Mode;
                      begin
                         if not X509.Has_OCSP_NoCheck (Cand) and then CRLs /= null then
                            for K in 1 .. CRLs.Count loop
@@ -577,12 +580,14 @@ is
                                     if R = Rev_Revoked then
                                        Revoked := True;
                                        exit;
+                                    elsif R = Rev_Ok then
+                                       Delegate_OK := True;
                                     end if;
                                  end if;
                               end;
                            end loop;
                         end if;
-                        if not Revoked then
+                        if not Revoked and then Delegate_OK then
                            Signs := True;
                            return;
                         end if;
@@ -605,9 +610,10 @@ is
       Skew_Seconds : in     Natural;
       Result       :    out Revocation_Result;
       Require_PQ   : in     Boolean := False;
-      PQ_Policy    : in     Post_Quantum_Policy := PQ_Preferred;
-      Min_RSA_Bits : in     Natural := 2048;
-      CRLs         : in     CRL_Store_Access := null)
+      PQ_Policy      : in     Post_Quantum_Policy := PQ_Preferred;
+      Min_RSA_Bits   : in     Natural := 2048;
+      CRLs           : in     CRL_Store_Access := null;
+      Hard_Fail_Mode : in     Boolean := False)
    is
       V      : X509.OCSP.OCSP_View;
       OK     : Boolean;
@@ -661,7 +667,7 @@ is
       begin
          if not Signer_OK then
             Delegate_Signs (Response, V, Issuer_DER, Issuer, Now, Skew_Seconds,
-                            Eff_PQ, Min_RSA_Bits, CRLs, Signer_OK);
+                            Eff_PQ, Min_RSA_Bits, CRLs, Hard_Fail_Mode, Signer_OK);
          end if;
          if not Signer_OK then
             return;
@@ -1313,9 +1319,10 @@ is
             Check_Stapled_OCSP (Leaf_DER, Leaf, Issuer_DER, Issuer,
                                 Stapled (0 .. Eff_Stapled_Len - 1),
                                 Now, Allow_SHA1, Skew_Seconds, OCSP_R,
-                                PQ_Policy    => Eff_PQ,
-                                Min_RSA_Bits => Min_RSA_Bits,
-                                CRLs         => CRLs);
+                                PQ_Policy      => Eff_PQ,
+                                Min_RSA_Bits   => Min_RSA_Bits,
+                                CRLs           => CRLs,
+                                Hard_Fail_Mode => Policy = Hard_Fail);
          end if;
 
          case OCSP_R is
@@ -1325,10 +1332,11 @@ is
             when Rev_Ok =>
                Leaf_OCSP_Good := True;
             when Rev_Malformed =>
-               if Must_Staple or else Policy = Hard_Fail then
-                  Verdict := Fail_Bad_Status;
-                  return;
-               end if;
+               --  TLS-M6: Tampered/forged/malformed stapled OCSP evidence MUST
+               --  fail closed even under Soft_Fail (consistent with CRL
+               --  Rev_Malformed below: Soft_Fail is for absent evidence).
+               Verdict := Fail_Bad_Status;
+               return;
             when Rev_Insufficient =>
                if Must_Staple then
                   Verdict := Fail_Bad_Status;

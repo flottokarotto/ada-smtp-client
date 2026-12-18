@@ -5,6 +5,7 @@ with SPARKNaCl.MAC;
 with SPARKNaCl.Secretbox;
 with SPARKNaCl.Stream;
 with SPARKTLSCrypto.AES_GCM;
+with SPARKTLSCrypto.ChaCha20_Poly1305;
 use SPARKTLSCrypto;
 with SPARKTLS.RFLX_Bridge; use SPARKTLS.RFLX_Bridge;
 
@@ -182,14 +183,27 @@ is
    function Build_AAD
      (Seq_Num : Record_Counter; Content_Type : Byte; Plaintext_Len : N32) return Byte_Seq
    with
-     Pre => Plaintext_Len <= Max_Record_Plaintext,
-     Post => Build_AAD'Result'First = 0 and Build_AAD'Result'Last = AAD_Len - 1
+     Pre  => Plaintext_Len <= Max_Record_Plaintext,
+     Post =>
+       Build_AAD'Result'First = 0
+       and then Build_AAD'Result'Last = AAD_Len - 1
+       and then (for all I in 0 .. 7 =>
+                   Build_AAD'Result (N32 (I))
+                     = Byte (Shift_Right (Seq_Num, (7 - I) * 8) and 16#FF#))
+       and then Build_AAD'Result (8) = Content_Type
+       and then Build_AAD'Result (9) = TLS12_Version_Major
+       and then Build_AAD'Result (10) = TLS12_Version_Minor
+       and then Build_AAD'Result (11) = Byte (Plaintext_Len / 256)
+       and then Build_AAD'Result (12) = Byte (Plaintext_Len mod 256)
    is
       AAD : Byte_Seq (0 .. AAD_Len - 1) := (others => 0);
    begin
       --  Bytes 0..7: sequence number (big-endian)
       for I in 0 .. 7 loop
          AAD (N32 (I)) := Byte (Shift_Right (Seq_Num, (7 - I) * 8) and 16#FF#);
+         pragma Loop_Invariant
+           (for all J in 0 .. I =>
+              AAD (N32 (J)) = Byte (Shift_Right (Seq_Num, (7 - J) * 8) and 16#FF#));
       end loop;
 
       --  Byte 8: content type
@@ -223,6 +237,7 @@ is
    begin
       SPARKNaCl.Stream.ChaCha20_IETF (OTK_Bytes, N, K, 0);
       SPARKNaCl.MAC.Construct (OTK, OTK_Bytes);
+      Scrub_Local_12 (OTK_Bytes);
 
       Auth (0 .. AAD_Len - 1) := AAD;
 
@@ -357,7 +372,7 @@ is
             declare
                Key : constant ChaCha20_Key := Construct (Keys.Key);
             begin
-               SPARKNaCl.Secretbox.Create
+               SPARKTLSCrypto.ChaCha20_Poly1305.Encrypt
                  (C   => Ciphertext,
                   Tag => Tag,
                   M   => Plaintext,
@@ -568,7 +583,7 @@ is
                   declare
                      Key : constant ChaCha20_Key := Construct (Keys.Key);
                   begin
-                     SPARKNaCl.Secretbox.Open
+                     SPARKTLSCrypto.ChaCha20_Poly1305.Decrypt
                        (M      => Decrypted,
                         Status => Valid,
                         Tag    => Tag,
