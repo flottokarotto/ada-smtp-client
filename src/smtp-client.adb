@@ -299,7 +299,7 @@ package body SMTP.Client is
          5  => "May", 6  => "Jun", 7  => "Jul", 8  => "Aug",
          9  => "Sep", 10 => "Oct", 11 => "Nov", 12 => "Dec"];
    begin
-      Split (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);
+      Split (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);  --  adalang-analyzer: ignore Dead_Store -- rationale: stdlib Split requires out Sub_Second, unused in RFC 5322 date
       Dow := UTC_Day_Of_Week (Y, Mo, D);
       return
         Day_Names (Dow) & ", " &
@@ -331,12 +331,17 @@ package body SMTP.Client is
 
       Size := Ada.Streams.Stream_IO.Size (F);
       declare
-         Buf  : Stream_Element_Array (1 .. Stream_Element_Offset (Size));
-         Last : Stream_Element_Offset;
+         Buf    : Stream_Element_Array (1 .. Stream_Element_Offset (Size));
+         Offset : Stream_Element_Offset := 1;
+         Last   : Stream_Element_Offset;
       begin
-         if Size > 0 then
-            Read (F, Buf, Last);
-         end if;
+         while Offset <= Buf'Last loop
+            Read (F, Buf (Offset .. Buf'Last), Last);
+            if Last < Offset then
+               raise Constraint_Error with "Unexpected EOF reading file: " & Path;
+            end if;
+            Offset := Last + 1;
+         end loop;
          Close (F);
          return Buf;
       exception
@@ -387,9 +392,7 @@ package body SMTP.Client is
       Pad_Count   : Natural := 0;
    begin
       for C of B64 loop
-         if C in ASCII.CR | ASCII.LF | ' ' | ASCII.HT then
-            null;
-         elsif C in 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' then
+         if C in 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '+' | '/' then
             if Pad_Count > 0 then
                raise Constraint_Error with "Invalid Base64 data: character after padding";
             end if;
@@ -412,7 +415,7 @@ package body SMTP.Client is
             end if;
             Append (Buf, C);
             Col := Col + 1;
-         else
+         elsif C not in ASCII.CR | ASCII.LF | ' ' | ASCII.HT then
             raise Constraint_Error with "Invalid Base64 data: illegal character";
          end if;
       end loop;
@@ -611,10 +614,10 @@ package body SMTP.Client is
    begin
       if Transport.Is_Connected (Conn) then
          Transport.Send_Line (Conn, "QUIT");
-         Read_Server_Reply (Conn, Reply);
+         Read_Server_Reply (Conn, Reply);  --  adalang-analyzer: ignore Dead_Store -- rationale: teardown QUIT reply intentionally discarded
       end if;
    exception
-      when others => null;
+      when others => null;  --  adalang-analyzer: ignore Exception_Swallowed -- rationale: teardown errors must not mask primary transaction result
    end Safe_Quit;
 
    procedure Send_Raw_Transaction
@@ -840,9 +843,9 @@ package body SMTP.Client is
          declare
             After_Status : SMTP.Status;
          begin
-            Authentication.After_Send (Credential (Server).all, Conn, After_Status);
+            Authentication.After_Send (Credential (Server).all, Conn, After_Status);  --  adalang-analyzer: ignore Dead_Store -- rationale: post-send hook requires out Status, mail already accepted
          exception
-            when others => null;
+            when others => null;  --  adalang-analyzer: ignore Exception_Swallowed -- rationale: post-send cleanup errors must not fail an accepted mail
          end;
       end if;
 
@@ -1167,8 +1170,6 @@ package body SMTP.Client is
       BCC     : Recipients := No_Recipient;
       To_All  : Boolean    := True)
    is
-      Source : constant String :=
-        Compose_Plain_Email (Server, From, To, CC, Subject, Message);
    begin
       Send_Raw_Transaction
         (Server => Server,
@@ -1176,7 +1177,7 @@ package body SMTP.Client is
          To     => To,
          CC     => CC,
          BCC    => BCC,
-         Source => Source,
+         Source => Compose_Plain_Email (Server, From, To, CC, Subject, Message),
          To_All => To_All,
          Status => Status);
    end Send;

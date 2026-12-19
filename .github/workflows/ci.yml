@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: build-test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      ALR_NON_INTERACTIVE: "1"
+      NO_COLOR: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install GNAT and gprbuild via Alire
+        uses: alire-project/setup-alire@v5
+        with:
+          version: "2.1.0"
+          toolchain: "gnat_native gprbuild"
+
+      - name: Add Alire toolchain to PATH
+        run: |
+          set -euo pipefail
+          GNAT_BIN="$(find "${HOME}/.local/share/alire/toolchains" -maxdepth 2 -type d -path '*/gnat_native_*/bin' | sort -V | tail -n 1)"
+          GPR_BIN="$(find "${HOME}/.local/share/alire/toolchains" -maxdepth 2 -type d -path '*/gprbuild_*/bin' | sort -V | tail -n 1)"
+          test -n "$GNAT_BIN"
+          test -n "$GPR_BIN"
+          echo "$GNAT_BIN" >> "$GITHUB_PATH"
+          echo "$GPR_BIN" >> "$GITHUB_PATH"
+
+      - name: Print toolchain versions
+        run: |
+          which gcc gnat gprbuild
+          gcc --version | head -n 1
+          gprbuild --version | head -n 1
+          openssl version
+          python3 --version
+
+      - name: Build library, example, and tests
+        run: |
+          set -euo pipefail
+          gprbuild -p -j0 -P smtp_client.gpr
+          gprbuild -p -j0 -P smtp_examples.gpr
+          gprbuild -p -j0 -P smtp_tests.gpr
+          file bin/send_mail
+          ./bin/send_mail --help
+
+      - name: Verify portable -march flags (x86_64)
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          if grep -rn "march=" obj/*.ali vendor/*/obj/*.ali | grep -v -- "-march=x86-64$"; then
+            echo "ERROR: non-portable -march flag detected!" >&2
+            exit 1
+          fi
+
+      - name: Run unit and local TLS tests
+        run: python3 tests/run_tests.py
+
+      - name: Build and test emulated U128 backend (x86_64)
+        if: matrix.arch == 'x86_64'
+        run: |
+          set -euo pipefail
+          rm -rf bin obj lib vendor/*/obj vendor/*/lib
+          gprbuild -p -j0 -XSPARKTLSCRYPTO_U128=emulated -P smtp_client.gpr
+          gprbuild -p -j0 -XSPARKTLSCRYPTO_U128=emulated -P smtp_examples.gpr
+          gprbuild -p -j0 -XSPARKTLSCRYPTO_U128=emulated -P smtp_tests.gpr
+          python3 tests/run_tests.py

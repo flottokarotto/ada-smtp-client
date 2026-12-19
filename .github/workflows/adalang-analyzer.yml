@@ -1,0 +1,103 @@
+name: AdaLang Analyzer
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ADALANG_VERSION: "1.20.1"
+  ADALANG_SHA256: "d944cfbefa9bad86066cbd804a1904713e5cb9555dcb671b3e9f9283ddaf708f"
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install GNAT for Libadalang RTL discovery
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnat
+
+      - name: Cache AdaLang Analyzer
+        id: cache-adalang
+        uses: actions/cache@v4
+        with:
+          path: ~/adalang-analyzer
+          key: adalang-analyzer-${{ env.ADALANG_VERSION }}-linux-x86_64
+
+      - name: Download and verify AdaLang Analyzer
+        if: steps.cache-adalang.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ARCHIVE="adalang_analyzer-${ADALANG_VERSION}-linux-x86_64.tar.gz"
+          URL="https://github.com/mmartign/AdaLang_Analyzer/releases/download/v${ADALANG_VERSION}/${ARCHIVE}"
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL -o "${TMP}/${ARCHIVE}" "$URL"
+          echo "${ADALANG_SHA256}  ${TMP}/${ARCHIVE}" | sha256sum -c -
+          rm -rf ~/adalang-analyzer
+          mkdir -p ~/adalang-analyzer
+          tar -xzf "${TMP}/${ARCHIVE}" --strip-components=1 -C ~/adalang-analyzer
+
+      - name: Run AdaLang Analyzer
+        id: analyze
+        run: |
+          set -euo pipefail
+          AA="${HOME}/adalang-analyzer/bin/adalang_analyzer"
+          mkdir -p adalang-sarif
+          rc=0
+          for p in smtp_client smtp_examples smtp_tests; do
+            echo "=== Analyzing ${p}.gpr ==="
+            if ! "$AA" --recommended -checks=-Swappable_Parameters -P "${p}.gpr" \
+              --format=sarif --output="adalang-sarif/${p}.sarif"; then
+              rc=1
+              echo "--- New findings in ${p}.gpr ---"
+              "$AA" --recommended -checks=-Swappable_Parameters -P "${p}.gpr" || true
+            fi
+          done
+          exit "$rc"
+
+      - name: Upload SARIF (smtp_client)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: adalang-sarif/smtp_client.sarif
+          category: adalang-smtp-client
+
+      - name: Upload SARIF (smtp_examples)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: adalang-sarif/smtp_examples.sarif
+          category: adalang-smtp-examples
+
+      - name: Upload SARIF (smtp_tests)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: adalang-sarif/smtp_tests.sarif
+          category: adalang-smtp-tests
+
+      - name: Upload SARIF artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: adalang-sarif
+          path: adalang-sarif/
+          retention-days: 14

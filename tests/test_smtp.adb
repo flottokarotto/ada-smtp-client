@@ -179,7 +179,7 @@ procedure Test_SMTP is
                To      => A2,
                Subject => "Bad" & ASCII.CR & ASCII.LF & "Bcc: evil@example.com",
                Message => "hi",
-               Status  => S);
+               Status  => S);  --  adalang-analyzer: ignore Dead_Store -- rationale: negative test expects Constraint_Error before Status is read
          exception
             when Constraint_Error =>
                Injected := True;
@@ -193,7 +193,7 @@ procedure Test_SMTP is
                To      => A2,
                Subject => "Bad" & ASCII.ESC & "Subject",
                Message => "hi",
-               Status  => S);
+               Status  => S);  --  adalang-analyzer: ignore Dead_Store -- rationale: negative test expects Constraint_Error before Status is read
          exception
             when Constraint_Error =>
                Ctrl_Esc := True;
@@ -262,7 +262,7 @@ procedure Test_SMTP is
                Subject     => "Attach",
                Message     => "hi",
                Attachments => [1 => SMTP.Client.File ("/nonexistent/file_12345.bin")],
-               Status      => S);
+               Status      => S);  --  adalang-analyzer: ignore Dead_Store -- rationale: negative test expects Constraint_Error before Status is read
          exception
             when Constraint_Error =>
                Missing := True;

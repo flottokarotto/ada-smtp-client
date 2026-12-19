@@ -81,7 +81,7 @@ procedure Send_Mail is
 
    I : Positive := 1;
 
-   function Next_Arg (Opt : String) return String is
+   procedure Next_Arg (Opt : String; Val : out Unbounded_String) is
    begin
       if I >= Ada.Command_Line.Argument_Count then
          Put_Line (Standard_Error, "Missing value for " & Opt);
@@ -89,7 +89,7 @@ procedure Send_Mail is
          raise Program_Error with "Missing argument";
       end if;
       I := I + 1;
-      return Ada.Command_Line.Argument (I);
+      Val := To_Unbounded_String (Ada.Command_Line.Argument (I));
    end Next_Arg;
 
 begin
@@ -101,84 +101,92 @@ begin
    while I <= Ada.Command_Line.Argument_Count loop
       declare
          Arg : constant String := Ada.Command_Line.Argument (I);
+         Val : Unbounded_String;
       begin
          if Arg = "--help" or else Arg = "-h" then
             Print_Usage;
             return;
          elsif Arg = "--host" then
-            Host := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Host);
          elsif Arg = "--port" then
-            Port := Natural'Value (Next_Arg (Arg));
+            Next_Arg (Arg, Val);
+            Port := Natural'Value (To_String (Val));
          elsif Arg = "--security" then
+            Next_Arg (Arg, Val);
             declare
-               Val : constant String := Next_Arg (Arg);
+               Mode : constant String := To_String (Val);
             begin
-               if Val = "none" then
+               if Mode = "none" then
                   Sec := SMTP.No;
-               elsif Val = "starttls" then
+               elsif Mode = "starttls" then
                   Sec := SMTP.STARTTLS;
-               elsif Val = "tls" then
+               elsif Mode = "tls" then
                   Sec := SMTP.TLS;
                else
-                  Put_Line (Standard_Error, "Unknown security mode: " & Val);
+                  Put_Line (Standard_Error, "Unknown security mode: " & Mode);
                   Ada.Command_Line.Set_Exit_Status (2);
                   return;
                end if;
             end;
          elsif Arg = "--cafile" then
-            CA_File := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, CA_File);
          elsif Arg = "--insecure" then
             Verify := False;
          elsif Arg = "--allow-insecure-auth" then
             Allow_Insecure_Auth := True;
          elsif Arg = "--auth" then
-            Auth_Mech := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Auth_Mech);
          elsif Arg = "--user" then
-            Username := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Username);
             Has_User := True;
          elsif Arg = "--pass" then
-            Password := To_Unbounded_String (Strip_Line_Breaks (Next_Arg (Arg)));
+            Next_Arg (Arg, Val);
+            Password := To_Unbounded_String (Strip_Line_Breaks (To_String (Val)));
             Has_Pass := True;
          elsif Arg = "--pass-env" then
-            Pass_Env := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Pass_Env);
          elsif Arg = "--from" then
-            From_Str := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, From_Str);
          elsif Arg = "--to" then
             if To_Count >= Max_Recips then
                Put_Line (Standard_Error, "Too many --to recipients");
                Ada.Command_Line.Set_Exit_Status (2);
                return;
             end if;
+            Next_Arg (Arg, Val);
             To_Count := To_Count + 1;
-            To_Arr (To_Count) := SMTP.Parse (Next_Arg (Arg));
+            To_Arr (To_Count) := SMTP.Parse (To_String (Val));
          elsif Arg = "--cc" then
             if CC_Count >= Max_Recips then
                Put_Line (Standard_Error, "Too many --cc recipients");
                Ada.Command_Line.Set_Exit_Status (2);
                return;
             end if;
+            Next_Arg (Arg, Val);
             CC_Count := CC_Count + 1;
-            CC_Arr (CC_Count) := SMTP.Parse (Next_Arg (Arg));
+            CC_Arr (CC_Count) := SMTP.Parse (To_String (Val));
          elsif Arg = "--bcc" then
             if BCC_Count >= Max_Recips then
                Put_Line (Standard_Error, "Too many --bcc recipients");
                Ada.Command_Line.Set_Exit_Status (2);
                return;
             end if;
+            Next_Arg (Arg, Val);
             BCC_Count := BCC_Count + 1;
-            BCC_Arr (BCC_Count) := SMTP.Parse (Next_Arg (Arg));
+            BCC_Arr (BCC_Count) := SMTP.Parse (To_String (Val));
          elsif Arg = "--subject" then
-            Subject := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Subject);
          elsif Arg = "--body" then
-            Body_Text := To_Unbounded_String (Next_Arg (Arg));
+            Next_Arg (Arg, Body_Text);
          elsif Arg = "--attach" then
             if Attach_Cnt >= Max_Attach then
                Put_Line (Standard_Error, "Too many --attach arguments");
                Ada.Command_Line.Set_Exit_Status (2);
                return;
             end if;
+            Next_Arg (Arg, Val);
             Attach_Cnt := Attach_Cnt + 1;
-            Attachments (Attach_Cnt) := SMTP.Client.File (Next_Arg (Arg));
+            Attachments (Attach_Cnt) := SMTP.Client.File (To_String (Val));
          else
             Put_Line (Standard_Error, "Unknown option: " & Arg);
             Ada.Command_Line.Set_Exit_Status (2);

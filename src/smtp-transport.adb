@@ -49,6 +49,7 @@ package body SMTP.Transport is
    Roots_Init_OK   : Boolean := False;
 
    procedure Ensure_TLS_Initialized (OK : out Boolean) is
+      Result : Boolean;
    begin
       Init_Lock.Seize;
       begin
@@ -56,17 +57,19 @@ package body SMTP.Transport is
             SPARKTLS.Initialize (TLS_Init_OK, Mode => SPARKTLS.Non_FIPS);
             TLS_Init_Done := True;
          end if;
-         OK := TLS_Init_OK;
+         Result := TLS_Init_OK;
       exception
          when others =>
             Init_Lock.Release;
             raise;
       end;
       Init_Lock.Release;
+      OK := Result;
    end Ensure_TLS_Initialized;
 
    procedure Ensure_System_Roots (OK : out Boolean) is
       Loaded : Natural := 0;
+      Result : Boolean;
 
       procedure Try_Bundle (Path : String) is
       begin
@@ -85,13 +88,14 @@ package body SMTP.Transport is
             Try_Bundle ("/etc/ssl/ca-bundle.pem");
             Roots_Init_Done := True;
          end if;
-         OK := Roots_Init_OK;
+         Result := Roots_Init_OK;
       exception
          when others =>
             Init_Lock.Release;
             raise;
       end;
       Init_Lock.Release;
+      OK := Result;
    end Ensure_System_Roots;
 
    ---------------------------------------------------------------------------
@@ -110,7 +114,7 @@ package body SMTP.Transport is
       SS  : Ada.Calendar.Formatting.Second_Duration;
    begin
       Ada.Calendar.Formatting.Split
-        (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);
+        (Now, Y, Mo, D, Hr, Mn, Sc, SS, Time_Zone => 0);  --  adalang-analyzer: ignore Dead_Store -- rationale: stdlib Split requires out Sub_Second, unused in X509.Date_Time
       return
         (Year   => Y,
          Month  => Mo,
@@ -181,6 +185,7 @@ package body SMTP.Transport is
       Offset : Ada.Streams.Stream_Element_Offset := 1;
       Last   : Ada.Streams.Stream_Element_Offset;
    begin
+      Buf := [others => 0];
       while Offset <= Total loop
          GNAT.Sockets.Receive_Socket (Sock, Raw (Offset .. Total), Last);
          if Last < Offset then
@@ -358,7 +363,7 @@ package body SMTP.Transport is
                        with "TLS error: " &
                          SPARKTLS.Describe (SPARKTLS.Last_Error (Conn.TLS_Sess.all));
 
-                  when SPARKTLS.OK | SPARKTLS.Handshake_Done =>
+                  when SPARKTLS.OK | SPARKTLS.Handshake_Done =>  --  adalang-analyzer: ignore Null_Case_Alternative -- rationale: exhaustive case on SPARKTLS.Action; no action needed
                      null;
                end case;
             end loop;
@@ -629,7 +634,7 @@ package body SMTP.Transport is
                Conn.Custom_Roots := new SPARKTLS.Trust_Store;
                SPARKTLS.System_Roots.Load_Bundle
                  (Conn.Custom_Roots.all, CA_Path, Loaded, Roots_OK);
-               if not Roots_OK then
+               if not Roots_OK or else Loaded = 0 then
                   Close (Conn);
                   raise Server_Error
                     with "Failed to load CA certificate file: " & CA_Path;
@@ -722,7 +727,7 @@ package body SMTP.Transport is
                raise Server_Error
                  with "Server closed connection during TLS handshake";
 
-            when SPARKTLS.OK =>
+            when SPARKTLS.OK =>  --  adalang-analyzer: ignore Null_Case_Alternative -- rationale: exhaustive case on SPARKTLS.Action; continue handshake loop
                null;
          end case;
       end loop Handshake;
@@ -942,14 +947,14 @@ package body SMTP.Transport is
                   Drain_And_Send (Conn);
                end if;
             exception
-               when others => null;
+               when others => null;  --  adalang-analyzer: ignore Exception_Swallowed -- rationale: best-effort Close_Notify during cleanup must not abort resource release
             end;
          end if;
          if Conn.TLS_Pool /= null then
             begin
                SPARKTLS.Drop (Conn.TLS_Sess.all, Conn.TLS_Pool.all);
             exception
-               when others => null;
+               when others => null;  --  adalang-analyzer: ignore Exception_Swallowed -- rationale: best-effort TLS session drop during cleanup must not abort resource release
             end;
          end if;
          Free_Session (Conn.TLS_Sess);
@@ -967,7 +972,7 @@ package body SMTP.Transport is
          begin
             GNAT.Sockets.Close_Socket (Conn.Sock);
          exception
-            when others => null;
+            when others => null;  --  adalang-analyzer: ignore Exception_Swallowed -- rationale: best-effort socket close during cleanup must not raise
          end;
          Conn.Sock := GNAT.Sockets.No_Socket;
       end if;
